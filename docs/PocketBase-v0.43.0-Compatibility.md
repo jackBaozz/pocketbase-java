@@ -27,4 +27,4 @@ Java 为每条 SSE 连接最多保留 16 个待确认回调，待确认授权码
 - `JsSdkSmokeTest`：使用官方 JS SDK v0.29.0 和本地 OAuth2 提供商，验证跨 IP 确认后自动完成授权码交换。
 - `cd ui && npm test`：前端单测及九语言 key 集合一致性；`npm run build` 生成嵌入管理资源。
 - `AdminUiPlaywrightTest`：无 JavaScript 说明、搜索历史在桌面与窄屏的宽度、后台其余回归。
-- GitHub `CI Release Gate`：SQLite、JSONL、MySQL、PostgreSQL、官方 SDK、Admin UI 和 Linux Native；`Native Release Build` 发布 Linux amd64、macOS arm64 和 Windows amd64 二进制。
+- GitHub `CI Release Gate`：SQLite、JSONL、MySQL、PostgreSQL、官方 SDK、Admin UI 和 Linux Native。MySQL 8.0 和 PostgreSQL 15 由独立的临时服务启动，缺少数据库连接不能以跳过测试通过。`Native Release Build` 发布 Linux amd64、macOS arm64 和 Windows amd64 二进制。

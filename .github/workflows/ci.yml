@@ -15,6 +15,30 @@ jobs:
       fail-fast: false
       matrix:
         storage: [sqlite, json, mysql, postgresql]
+    services:
+      mysql:
+        image: ${{ matrix.storage == 'mysql' && 'mysql:8.0' || '' }}
+        env:
+          MYSQL_DATABASE: pocketbase
+          MYSQL_USER: pbci
+          MYSQL_PASSWORD: ${{ format('ci-only-{0}', github.run_id) }}
+          MYSQL_ROOT_PASSWORD: ${{ format('ci-root-only-{0}', github.run_id) }}
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      postgres:
+        image: ${{ matrix.storage == 'postgresql' && 'postgres:15' || '' }}
+        env:
+          POSTGRES_DB: pocketbase
+          POSTGRES_USER: pbci
+          POSTGRES_PASSWORD: ${{ format('ci-only-{0}', github.run_id) }}
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U pbci -d pocketbase"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
       - name: Setup GraalVM
@@ -28,12 +52,28 @@ jobs:
         with:
           sdk: '3.6'
       - name: Run Maven Tests
+        env:
+          PB_TEST_STORAGE: ${{ matrix.storage }}
+          PB_DATABASE_USER: pbci
+          PB_DATABASE_PASSWORD: ${{ format('ci-only-{0}', github.run_id) }}
+          PB_MYSQL_TEST_PORT: ${{ job.services.mysql.ports['3306'] }}
+          PB_POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
-          if [ "${{ matrix.storage }}" = "sqlite" ] || [ "${{ matrix.storage }}" = "json" ]; then
-            mvn -B test -Dstorage=${{ matrix.storage }} -DrequireDartSdkSmoke=true -Dtest='!AdminUiPlaywrightTest'
-          else
-            mvn -B test -Dstorage=${{ matrix.storage }} -DrequireDartSdkSmoke=true -Pexternal-db-drivers -Dtest='!AdminUiPlaywrightTest'
-          fi
+          db_profiles=()
+          case "$PB_TEST_STORAGE" in
+            mysql)
+              : "${PB_MYSQL_TEST_PORT:?MySQL service is required for this release check}"
+              export PB_DATABASE_URL="jdbc:mysql://127.0.0.1:${PB_MYSQL_TEST_PORT}/pocketbase?useSSL=false&allowPublicKeyRetrieval=true"
+              db_profiles=(-Pexternal-db-drivers)
+              ;;
+            postgresql)
+              : "${PB_POSTGRES_TEST_PORT:?PostgreSQL service is required for this release check}"
+              export PB_DATABASE_URL="jdbc:postgresql://127.0.0.1:${PB_POSTGRES_TEST_PORT}/pocketbase"
+              db_profiles=(-Pexternal-db-drivers)
+              ;;
+          esac
+          mvn -B test -Dstorage="$PB_TEST_STORAGE" -DrequireDartSdkSmoke=true \
+            -Dtest='!AdminUiPlaywrightTest' "${db_profiles[@]}"
 
   admin-ui-e2e:
     name: Admin UI Playwright E2E
