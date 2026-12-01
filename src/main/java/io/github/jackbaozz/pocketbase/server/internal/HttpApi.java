@@ -1491,7 +1491,8 @@ public final class HttpApi implements HttpHandler {
   }
 
   private byte[] readRequestBytes(HttpExchange exchange) throws IOException {
-    long limit = requestContext.get().bodyLimit();
+    RequestContext context = requestContext.get();
+    long limit = context.bodyLimit;
     try (InputStream input = exchange.getRequestBody();
         ByteArrayOutputStream output = new ByteArrayOutputStream()) {
       byte[] buffer = new byte[8192];
@@ -1507,6 +1508,7 @@ public final class HttpApi implements HttpHandler {
         }
         output.write(buffer, 0, read);
       }
+      context.bodyRead = true;
       return output.toByteArray();
     }
   }
@@ -1515,7 +1517,7 @@ public final class HttpApi implements HttpHandler {
     byte[] bytes = store.mapper().writeValueAsBytes(JsonResponseSanitizer.sanitize(store.mapper(), body));
     exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
     if ("HEAD".equals(exchange.getRequestMethod())) {
-      exchange.sendResponseHeaders(status, -1);
+      sendEmptyResponse(exchange, status);
       return;
     }
     exchange.sendResponseHeaders(status, bytes.length);
@@ -1525,7 +1527,24 @@ public final class HttpApi implements HttpHandler {
   }
 
   private void sendNoContent(HttpExchange exchange) throws IOException {
-    exchange.sendResponseHeaders(204, -1);
+    sendEmptyResponse(exchange, 204);
+  }
+
+  private void sendEmptyResponse(HttpExchange exchange, int status) throws IOException {
+    RequestContext context = requestContext.get();
+    if (context == null || !context.bodyRead) {
+      String length = exchange.getRequestHeaders().getFirst("Content-Length");
+      if (exchange.getRequestHeaders().getFirst("Transfer-Encoding") == null
+          && (length == null || "0".equals(length))) {
+        // JDK 17's HttpServer finalizes a bodyless response immediately. Mark the empty request
+        // as consumed first so the dispatcher does not silently close a reusable connection.
+        exchange.getRequestBody().close();
+      } else {
+        // The route ignored a nonempty (or chunked) body. Do not assume the socket is reusable.
+        exchange.getResponseHeaders().set("Connection", "close");
+      }
+    }
+    exchange.sendResponseHeaders(status, -1);
   }
 
   private void sendBytes(HttpExchange exchange, int status, byte[] body, String contentType)
@@ -1534,7 +1553,7 @@ public final class HttpApi implements HttpHandler {
     exchange.getResponseHeaders().set("Content-Type", contentType);
     if ("HEAD".equals(exchange.getRequestMethod())) {
       exchange.getResponseHeaders().set("Content-Length", String.valueOf(bytes.length));
-      exchange.sendResponseHeaders(status, -1);
+      sendEmptyResponse(exchange, status);
       return;
     }
     exchange.sendResponseHeaders(status, bytes.length);
@@ -1724,7 +1743,7 @@ public final class HttpApi implements HttpHandler {
   }
 
   private Map<String, Object> requestSettings() {
-    return requestContext.get().settings();
+    return requestContext.get().settings;
   }
 
   private Map<String, Object> errorBody(int status, String message, Object data) {
@@ -1946,7 +1965,15 @@ public final class HttpApi implements HttpHandler {
   private record ServedFile(Path path, String contentType) {
   }
 
-  private record RequestContext(Map<String, Object> settings, long bodyLimit) {
+  private static final class RequestContext {
+    private final Map<String, Object> settings;
+    private final long bodyLimit;
+    private boolean bodyRead;
+
+    private RequestContext(Map<String, Object> settings, long bodyLimit) {
+      this.settings = settings;
+      this.bodyLimit = bodyLimit;
+    }
   }
 
   private record BatchTarget(List<String> segments, Map<String, String> query) {

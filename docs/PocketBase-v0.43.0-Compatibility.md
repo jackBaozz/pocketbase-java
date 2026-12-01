@@ -24,6 +24,7 @@ Java 为每条 SSE 连接最多保留 16 个待确认回调，待确认授权码
 
 - `RouteConformanceTest`、`LocalPocketBaseServerTest` 和 `RealtimeHubTest`：路由、同 IP、跨 IP、Apple 回调、错误/取消、一次性消费、独立限流、慢流及日志脱敏。
 - `RecordFieldResolverSupportTest`：同名拼接风险的嵌套关系路径仍独立解析。
+- `LocalPocketBaseServerTest`：在同一条 HTTP/1.1 连接上连续触发两项维护任务，两次都必须返回 204；未消费的非空请求体会明确关闭连接。
 - `JsSdkSmokeTest`：使用官方 JS SDK v0.29.0 和本地 OAuth2 提供商，验证跨 IP 确认后自动完成授权码交换。
 - `cd ui && npm test`：前端单测及九语言 key 集合一致性；`npm run build` 生成嵌入管理资源。
 - `AdminUiPlaywrightTest`：无 JavaScript 说明、搜索历史在桌面与窄屏的宽度、后台其余回归。

@@ -4457,6 +4457,39 @@ class LocalPocketBaseServerTest {
   }
 
   @Test
+  void consecutiveBodylessCronRequestsCanReuseTheConnection() throws Exception {
+    start();
+    bootstrapSuperuser();
+    String token = loginToken();
+    URI base = URI.create(server.baseUrl());
+    try (Socket socket = new Socket(base.getHost(), base.getPort());
+        BufferedWriter output = new BufferedWriter(
+            new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.US_ASCII));
+        BufferedReader input = new BufferedReader(
+            new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
+      socket.setSoTimeout(5000);
+      for (String cron : List.of("__pbLogsCleanup__", "__pbDBOptimize__")) {
+        output.write("POST /api/crons/" + cron + " HTTP/1.1\r\nHost: " + base.getAuthority()
+            + "\r\nAuthorization: Bearer " + token + "\r\nContent-Length: 0\r\n\r\n");
+        output.flush();
+        String status = input.readLine();
+        assertTrue(status != null && status.startsWith("HTTP/1.1 204 "),
+            "Expected HTTP 204 for " + cron + " on the original connection, got " + status);
+        String header;
+        do {
+          header = input.readLine();
+          assertNotNull(header);
+        } while (!header.isEmpty());
+      }
+    }
+
+    HttpResponse<String> ignoredBody = rawRequest("POST", "/api/crons/__pbDBOptimize__", token,
+        Map.of("unused", true));
+    assertEquals(204, ignoredBody.statusCode());
+    assertEquals("close", ignoredBody.headers().firstValue("Connection").orElseThrow());
+  }
+
+  @Test
   void settingsTestEmailCanSendThroughConfiguredSmtp() throws Exception {
     start();
     bootstrapSuperuser();
