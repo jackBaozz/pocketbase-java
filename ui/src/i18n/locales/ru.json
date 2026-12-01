@@ -110,6 +110,10 @@
     "reset": "Сбросить"
   },
   "common": {
+    "javascript_required": "Для работы интерфейса PocketBase необходим JavaScript.",
+    "search_history": "История поиска",
+    "search_history_empty": "Здесь будут показаны ваши последние поисковые запросы.",
+    "remove_search_history_entry": "Удалить из истории поиска",
     "loading": "Загрузка...",
     "error": "Ошибка",
     "success": "Успех",

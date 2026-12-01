@@ -15,10 +15,8 @@ public final class LogPersistenceSanitizer {
   }
 
   public static int activityLevel(int status, String warning) {
-    if (status >= 400) {
-      return 8;
-    }
-    return warning == null ? 0 : 4;
+    // Callback failures can be expected user actions (for example, cancelling OAuth2).
+    return warning != null ? 4 : status >= 400 ? 8 : 0;
   }
 
   public record Result(String message, String dataJson, Map<String, Object> dataMap) {

@@ -110,6 +110,11 @@
     "auth": "guest"
   },
   {
+    "method": "POST",
+    "path": "/api/oauth2-redirect/confirm",
+    "auth": "guest"
+  },
+  {
     "method": "GET",
     "path": "/api/collections/{collection}/auth-methods",
     "auth": "guest"

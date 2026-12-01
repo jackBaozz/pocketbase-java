@@ -1,12 +1,92 @@
 import fetch from 'node-fetch';
 import PocketBase from 'pocketbase';
 import EventSource from 'eventsource';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 // Since Node 16+, global fetch is usually available, but we use node-fetch to be safe if running on older nodes
 if (!globalThis.fetch) {
     globalThis.fetch = fetch;
 }
 globalThis.EventSource = EventSource;
+
+async function verifyCrossIpOAuth2(admin, baseUrl) {
+    const callbackUrl = `${baseUrl}/api/oauth2-redirect`;
+    const provider = createServer((request, response) => {
+        const url = new URL(request.url, baseUrl);
+        if (url.pathname === '/authorize' && url.searchParams.get('redirect_uri') === callbackUrl) {
+            const redirect = new URL(callbackUrl);
+            redirect.searchParams.set('state', url.searchParams.get('state'));
+            redirect.searchParams.set('code', 'sdk-smoke-code');
+            response.writeHead(302, { Location: redirect.href }).end();
+        } else if (url.pathname === '/token' && request.method === 'POST') {
+            request.resume();
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+                access_token: 'sdk-smoke-access', token_type: 'Bearer', expires_in: 3600
+            }));
+        } else if (url.pathname === '/userinfo') {
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+                sub: 'sdk-smoke-sub', email: 'cross-ip@example.com', email_verified: true, name: 'Cross IP'
+            }));
+        } else {
+            response.writeHead(404).end();
+        }
+    });
+    provider.listen(0, '127.0.0.1');
+    await once(provider, 'listening');
+    const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+    const client = new PocketBase(baseUrl);
+    let timer;
+    try {
+        await admin.settings.update({ trustedProxy: { headers: ['X-SDK-Callback-IP'] } });
+        await admin.collections.update('smoke_auth_collection', {
+            createRule: "@request.context = 'oauth2'",
+            oauth2: { enabled: true, providers: [{
+                name: 'oidc', clientId: 'sdk-smoke-client', clientSecret: 'sdk-smoke-fixture',
+                authURL: `${providerUrl}/authorize`, tokenURL: `${providerUrl}/token`,
+                userInfoURL: `${providerUrl}/userinfo`, scopes: ['openid', 'email', 'profile'], pkce: true
+            }] }
+        });
+        let finishPopup, failPopup;
+        const popup = new Promise((resolve, reject) => { finishPopup = resolve; failPopup = reject; });
+        const auth = client.collection('smoke_auth_collection').authWithOAuth2({
+            provider: 'oidc',
+            urlCallback: url => {
+                (async () => {
+                    const ip = { 'X-SDK-Callback-IP': '203.0.113.20' };
+                    const authorize = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+                    if (authorize.status !== 302) throw new Error(`Mock auth returned ${authorize.status}`);
+                    const redirect = new URL(authorize.headers.get('location'));
+                    const confirmation = await fetch(redirect, { headers: ip, signal: AbortSignal.timeout(5000) });
+                    const form = await confirmation.text();
+                    const key = form.match(/name="key" value="([^\"]+)"/)?.[1];
+                    if (confirmation.status !== 200 || !key || !form.includes('Confirm authentication')) {
+                        throw new Error('Cross-IP OAuth2 did not open a confirmation page');
+                    }
+                    const result = await fetch(`${callbackUrl}/confirm`, {
+                        method: 'POST', headers: ip, signal: AbortSignal.timeout(5000),
+                        body: new URLSearchParams({ state: redirect.searchParams.get('state'), key })
+                    });
+                    if (result.status !== 200 || !(await result.text()).includes('Authentication completed')) {
+                        throw new Error('Cross-IP OAuth2 confirmation did not complete');
+                    }
+                })().then(finishPopup, failPopup);
+            }
+        });
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Timed out waiting for SDK OAuth2 completion')), 15000);
+        });
+        const [result] = await Promise.race([Promise.all([auth, popup]), timeout]);
+        if (!client.authStore.isValid || result.record.email !== 'cross-ip@example.com') {
+            throw new Error('Official SDK did not complete the OAuth2 code exchange');
+        }
+        console.log('Official SDK cross-IP OAuth2 confirmation verified!');
+    } finally {
+        clearTimeout(timer);
+        await client.realtime.unsubscribe();
+        await new Promise(resolve => provider.close(resolve));
+    }
+}
 
 async function run() {
     const args = process.argv.slice(2);
@@ -245,13 +325,14 @@ async function run() {
         console.log("Realtime SSE event verified!");
         pb.collection('smoke_test_collection').unsubscribe('*');
 
-        // 8. Testing Auth methods list (OAuth2 mock check placeholder)
+        // 8. Test the official SDK's all-in-one flow with a local mock identity provider.
         console.log("Testing listAuthMethods...");
         const authMethods = await pb.collection('smoke_auth_collection').listAuthMethods();
         if (!authMethods) {
             throw new Error("listAuthMethods failed to return data");
         }
         console.log("Auth methods returned successfully");
+        await verifyCrossIpOAuth2(pb, baseUrl);
 
         // Cleanup
         console.log("Cleaning up created records...");

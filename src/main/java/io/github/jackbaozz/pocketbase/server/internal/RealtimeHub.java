@@ -27,6 +27,10 @@ public final class RealtimeHub {
   private static final int MAX_CLIENTS = 1000;
   private static final int MAX_CLIENTS_PER_IP = 100;
   private static final long MAX_CONNECTION_NANOS = Duration.ofMinutes(30).toNanos();
+  private static final long OAUTH2_CONFIRM_WINDOW_NANOS = Duration.ofMinutes(3).toNanos();
+  private static final int OAUTH2_CONFIRM_MAX_ATTEMPTS = 3;
+  private static final int OAUTH2_MAX_PENDING = 16;
+  private static final int OAUTH2_MAX_PENDING_CODE_CHARS = 64 * 1024;
   private static final String OAUTH2_TOPIC = "@oauth2";
 
   private final ObjectMapper mapper;
@@ -45,7 +49,7 @@ public final class RealtimeHub {
     if (closed.get()) {
       throw new ApiException(503, "Realtime service is shutting down.");
     }
-    String clientId = IdGenerator.id();
+    String clientId = IdGenerator.realtimeClientId();
     Client client = new Client(clientId, exchange.getResponseBody(), remoteIp);
     synchronized (clients) {
       if (closed.get()) {
@@ -98,15 +102,6 @@ public final class RealtimeHub {
       List<String> topics,
       SubscriptionOptions options,
       RequestPrincipal principal) {
-    subscribe(clientId, topics, options, principal, "");
-  }
-
-  public void subscribe(
-      String clientId,
-      List<String> topics,
-      SubscriptionOptions options,
-      RequestPrincipal principal,
-      String remoteIp) {
     Client client = clients.get(clientId);
     if (client == null) {
       throw new ApiException(404, "Missing or invalid client id.");
@@ -119,21 +114,26 @@ public final class RealtimeHub {
       }
       subscriptions.add(Subscription.parse(topic, mapper).merge(options));
     }
-    boolean onlyOAuth2 = requested.size() == 1 && OAUTH2_TOPIC.equals(requested.get(0));
-    client.setSubscriptions(subscriptions, principal, onlyOAuth2, remoteIp);
+    client.setSubscriptions(subscriptions, principal);
   }
 
-  public boolean sendOAuth2Redirect(String clientId, String remoteIp, Map<String, Object> payload) {
+  OAuth2Result oauth2Redirect(
+      String clientId, String remoteIp, String code, String error, String appleUser) {
     Client client = clients.get(clientId);
-    if (client == null) {
-      return false;
-    }
-    try {
-      return client.sendOAuth2Redirect(remoteIp, payload);
-    } catch (IOException e) {
-      client.close();
-      clients.remove(client.id());
-      return false;
+    return client == null ? OAuth2Result.INVALID_CLIENT
+        : client.oauth2Redirect(remoteIp, new OAuth2Callback(code, error), appleUser);
+  }
+
+  OAuth2Result confirmOAuth2Redirect(String clientId, String remoteIp, String key) {
+    Client client = clients.get(clientId);
+    return client == null ? OAuth2Result.INVALID_CLIENT : client.confirmOAuth2Redirect(remoteIp, key);
+  }
+
+  record OAuth2Result(boolean success, String confirmationKey, String connectionIp, String warning) {
+    static final OAuth2Result INVALID_CLIENT = result(false, "Missing or invalid OAuth2 subscription client.");
+
+    static OAuth2Result result(boolean success, String warning) {
+      return new OAuth2Result(success, "", "", warning);
     }
   }
 
@@ -340,6 +340,15 @@ public final class RealtimeHub {
   private record ClientSubscriptions(Set<Subscription> topics, RequestPrincipal principal) {
   }
 
+  private record OAuth2Callback(String code, String error) {
+    boolean succeeded() {
+      return !code.isEmpty() && error.isEmpty();
+    }
+  }
+
+  private record ConfirmationWindow(long startedAtNanos, int attempts) {
+  }
+
   private final class Client {
     private final String id;
     private final OutputStream output;
@@ -349,7 +358,8 @@ public final class RealtimeHub {
     private final AtomicBoolean closedOnce = new AtomicBoolean();
     private final Object subscriptionLock = new Object();
     private volatile ClientSubscriptions state = new ClientSubscriptions(Set.of(), null);
-    private String oauth2SubscriptionIp = "";
+    private final Map<String, OAuth2Callback> pendingConfirmations = new LinkedHashMap<>();
+    private final Map<String, ConfirmationWindow> confirmationAttempts = new LinkedHashMap<>();
 
     private Client(String id, OutputStream output, String remoteIp) {
       this.id = id;
@@ -361,45 +371,123 @@ public final class RealtimeHub {
       return id;
     }
 
-    void setSubscriptions(
-        Set<Subscription> subscriptions,
-        RequestPrincipal principal,
-        boolean onlyOAuth2,
-        String subscriptionIp) {
+    void setSubscriptions(Set<Subscription> subscriptions, RequestPrincipal principal) {
       synchronized (subscriptionLock) {
         if (state.principal() != null && !samePrincipal(state.principal(), principal)) {
           throw new ApiException(
               403,
               "The current and the previous request authorization don't match.");
         }
-        if (onlyOAuth2 && state.topics().isEmpty()) {
-          oauth2SubscriptionIp = subscriptionIp == null ? "" : subscriptionIp;
-        } else if (subscriptions.stream().noneMatch(topic -> OAUTH2_TOPIC.equals(topic.topic()))) {
-          oauth2SubscriptionIp = "";
-        }
         state = new ClientSubscriptions(Set.copyOf(subscriptions), principal);
+        if (!hasOAuth2Subscription()) {
+          pendingConfirmations.clear();
+        }
       }
     }
 
-    boolean sendOAuth2Redirect(String candidateIp, Map<String, Object> payload)
-        throws IOException {
+    OAuth2Result oauth2Redirect(String candidateIp, OAuth2Callback callback, String appleUser) {
+      String warning = null;
       synchronized (subscriptionLock) {
-        Set<Subscription> remaining = new LinkedHashSet<>(state.topics());
-        if (!remaining.removeIf(subscription -> OAUTH2_TOPIC.equals(subscription.topic()))) {
-          return false;
+        if (!hasOAuth2Subscription()) {
+          return OAuth2Result.INVALID_CLIENT;
         }
-        state = new ClientSubscriptions(Set.copyOf(remaining), state.principal());
-        String subscriptionIp = oauth2SubscriptionIp;
-        oauth2SubscriptionIp = "";
-        if (!remoteIp.isBlank()
-            && !remoteIp.equals(candidateIp)
-            && (subscriptionIp.isBlank() || !subscriptionIp.equals(candidateIp))) {
-          return false;
+        if (callback.succeeded()) {
+          if (!appleUser.isEmpty() && !OAuth2Support.storeAppleRedirectName(mapper, callback.code(), appleUser)) {
+            warning = "OAuth2 redirect did not provide a usable Apple profile name.";
+          }
+          // Compare against the original SSE connection, not a later subscription update.
+          if (!remoteIp.isEmpty() && !remoteIp.equals(candidateIp)) {
+            int codeLength = callback.code().length();
+            if (codeLength > OAUTH2_MAX_PENDING_CODE_CHARS) {
+              return OAuth2Result.result(false, "OAuth2 redirect code is too large to await confirmation.");
+            }
+            // Pending codes come from unauthenticated callbacks. Bound retained data independently
+            // of the HTTP body limit and keep the freshest confirmations when at capacity.
+            int pendingChars = pendingConfirmations.values().stream().mapToInt(data -> data.code().length()).sum();
+            while (pendingConfirmations.size() >= OAUTH2_MAX_PENDING
+                || pendingChars + codeLength > OAUTH2_MAX_PENDING_CODE_CHARS) {
+              String oldest = pendingConfirmations.keySet().iterator().next();
+              pendingChars -= pendingConfirmations.remove(oldest).code().length();
+            }
+            String key = IdGenerator.secret();
+            pendingConfirmations.put(key, callback);
+            return new OAuth2Result(false, key, remoteIp, warning);
+          }
         }
+        consumeOAuth2Subscription();
+      }
+      return deliverOAuth2Callback(callback, warning);
+    }
+
+    OAuth2Result confirmOAuth2Redirect(String candidateIp, String key) {
+      OAuth2Callback callback;
+      String warning = null;
+      synchronized (subscriptionLock) {
+        if (!hasOAuth2Subscription()) {
+          return OAuth2Result.INVALID_CLIENT;
+        }
+        if (!allowConfirmation(candidateIp)) {
+          warning = "OAuth2 redirect confirm - internal rate limit reached.";
+          callback = new OAuth2Callback("", "Too many attempts, please try again later.");
+        } else if (key.isEmpty()) {
+          callback = new OAuth2Callback("", "Cancelled authentication.");
+        } else {
+          callback = pendingConfirmations.getOrDefault(
+              key, new OAuth2Callback("", "Missing or invalid OAuth2 client data."));
+        }
+        consumeOAuth2Subscription();
+      }
+      return deliverOAuth2Callback(callback, warning);
+    }
+
+    private boolean hasOAuth2Subscription() {
+      return !closedOnce.get()
+          && state.topics().stream().anyMatch(subscription -> OAUTH2_TOPIC.equals(subscription.topic()));
+    }
+
+    private void consumeOAuth2Subscription() {
+      Set<Subscription> remaining = new LinkedHashSet<>(state.topics());
+      remaining.removeIf(subscription -> OAUTH2_TOPIC.equals(subscription.topic()));
+      state = new ClientSubscriptions(Set.copyOf(remaining), state.principal());
+      pendingConfirmations.clear();
+    }
+
+    private boolean allowConfirmation(String candidateIp) {
+      if (candidateIp.isEmpty()) {
+        return true;
+      }
+      long now = System.nanoTime();
+      confirmationAttempts.values().removeIf(
+          window -> now - window.startedAtNanos() >= OAUTH2_CONFIRM_WINDOW_NANOS);
+      ConfirmationWindow window = confirmationAttempts.get(candidateIp);
+      if (window != null && window.attempts() >= OAUTH2_CONFIRM_MAX_ATTEMPTS) {
+        return false;
+      }
+      confirmationAttempts.put(candidateIp, window == null
+          ? new ConfirmationWindow(now, 1)
+          : new ConfirmationWindow(window.startedAtNanos(), window.attempts() + 1));
+      return true;
+    }
+
+    private OAuth2Result deliverOAuth2Callback(OAuth2Callback callback, String warning) {
+      Map<String, Object> payload = new LinkedHashMap<>();
+      payload.put("state", id);
+      payload.put("code", callback.code());
+      if (!callback.error().isEmpty()) {
+        payload.put("error", callback.error());
       }
       // The callback is consumed before writing so a slow stream cannot stall subscription updates.
-      send(OAUTH2_TOPIC, payload, null);
-      return true;
+      try {
+        send(OAUTH2_TOPIC, payload, null);
+      } catch (IOException e) {
+        clients.remove(id, this);
+        close();
+        return OAuth2Result.result(false, "Failed to deliver OAuth2 redirect to the subscription client.");
+      }
+      if (warning == null && !callback.succeeded()) {
+        warning = "OAuth2 redirect returned an error or no code.";
+      }
+      return OAuth2Result.result(callback.succeeded(), warning);
     }
 
     private boolean samePrincipal(RequestPrincipal left, RequestPrincipal right) {

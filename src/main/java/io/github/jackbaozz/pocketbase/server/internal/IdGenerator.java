@@ -15,6 +15,10 @@ public final class IdGenerator {
     return random(15);
   }
 
+  static String realtimeClientId() {
+    return random(40);
+  }
+
   public static String prefixed(String prefix) {
     return prefix + random(12);
   }

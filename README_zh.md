@@ -2,7 +2,7 @@
 
 PocketBase 的 Java 实现。本项目包含一个轻量级的 **PocketBase Java SDK**，以及一个低依赖的 **嵌入式服务器 (Embedded Server)**：使用 JDK `HttpServer` 提供 PocketBase 风格的 API，内置 Admin UI，采用 JSON 文件持久化，特别面向 GraalVM Native Image 约束而设计。
 
-**官方 PocketBase 基准版本:** v0.42.3（Java 项目版本 v0.6.2）
+**官方 PocketBase 基准版本:** v0.43.0（Java 项目版本 v0.7.0）
 
 <p align="center">
     <a href="https://github.com/jackBaozz/pocketbase-java/actions/workflows/ci.yml" target="_blank" rel="noopener">
@@ -23,7 +23,7 @@ PocketBase 的 Java 实现。本项目包含一个轻量级的 **PocketBase Java
 ## 核心特性
 
 - **低依赖**: HTTP 服务基于 `java.net.http.HttpClient` 与 JDK 内置 `HttpServer`，核心运行时依赖极少，保持极小的体积与资源占用，且便于 Native Image 编译。
-- **标准 API 映射**: 在文档声明的 Java 功能边界内对齐官方 PocketBase REST API 规范（截至 **v0.42.3**），包括 `/api/collections/{collection}/records`、密码/OTP/MFA/OAuth2 认证流程、账号模拟 (impersonate)、视图查询、速率限制与客户端 IP 策略规则。
+- **标准 API 映射**: 在文档声明的 Java 功能边界内对齐官方 PocketBase REST API 规范（截至 **v0.43.0**），包括 `/api/collections/{collection}/records`、密码、OTP 与 OAuth2 认证流程、账号模拟 (impersonate)、视图查询、速率限制与客户端 IP 策略规则。
 - **嵌入式服务器 (Embedded Server)**: 提供 `io.github.jackbaozz.pocketbase.server.PocketBaseServer`，可直接在 Java 应用中编程式启动本地 PocketBase 风格服务，无需依赖 Spring/Tomcat。
 - **内置 Admin UI**: 访问 `/_/` 即可使用超级管理员初始化、登录、集合/记录管理、文件上传、备份、配置编辑以及详细日志查看等功能。支持 9 种语言国际化、API 文档侧栏、Schema/索引编辑器、关联记录选择器、带语法高亮和自动补全的代码编辑器，以及 `hideControls` 安全锁定模式。前端源码位于 `ui/`，构建产物内嵌至 Java 资源文件。
 - **多存储引擎矩阵**: 引入了灵活的 `StorageEngine` SPI。默认使用 SQLite，将数据保存到 `<server.data-dir>/pocketbase.db`；旧版 JSONL（`.jsonl` 记录文件和 `.json` 元数据）仍可通过 `storage.type=jsonl` 显式启用。MySQL 与 PostgreSQL 也可通过 `application.properties`、`-Dstorage` 或 native 运行时的 `PB_STORAGE` 配置，底层使用 jOOQ 与 HikariCP。
@@ -67,13 +67,13 @@ make build dev && make run dev
 或者直接用 Maven 编译并以 JAR 启动：
 ```bash
 mvn -gs settings.xml -s settings.xml clean package
-java -jar target/pocketbase-java-0.6.2-all.jar start --http 127.0.0.1:8090 --dir pb_data
+java -jar target/pocketbase-java-0.7.0-all.jar start --http 127.0.0.1:8090 --dir pb_data
 ```
 
 当前只有启动这一种命令，因此 `start` 也可以省略：
 
 ```bash
-java -jar target/pocketbase-java-0.6.2-all.jar
+java -jar target/pocketbase-java-0.7.0-all.jar
 ```
 
 启动后可打开：
@@ -84,7 +84,7 @@ java -jar target/pocketbase-java-0.6.2-all.jar
 ```bash
 PB_SUPERUSER_EMAIL=root@example.com \
 PB_SUPERUSER_PASSWORD=secret123 \
-java -jar target/pocketbase-java-0.6.2-all.jar start
+java -jar target/pocketbase-java-0.7.0-all.jar start
 ```
 
 ### 配置文件
@@ -106,7 +106,7 @@ storage.type=sqlite
 也支持 `PB_ORIGINS`、`-Dserver.origins` 和优先级最高的 `--origins`：
 
 ```bash
-java -jar target/pocketbase-java-0.6.2-all.jar start --origins 'https://admin.example.com,https://trusted.*.example.com'
+java -jar target/pocketbase-java-0.7.0-all.jar start --origins 'https://admin.example.com,https://trusted.*.example.com'
 ```
 
 匹配遵循 PocketBase v0.40.5，包括有长度限制的 `*`/`?` 兼容匹配；`*` 可以跨越多层子域。
@@ -126,6 +126,11 @@ SSE 连接最多维持 30 分钟，Java SDK 会在连接结束后重连并恢复
 完整差异和验收见 [v0.42.3 兼容报告](docs/RPD-PocketBase-v0.42.3-Compatibility-Development-Plan.md)，
 此前的缩略图上限见 [v0.41.0 兼容报告](docs/RPD-PocketBase-v0.41.0-Compatibility-Development-Plan.md)。
 
+自 v0.43.0 起，`/api/oauth2-redirect` 直接返回独立的 HTML 页面。回调 IP 与最初的 SSE 连接 IP
+不同时，用户通过 `POST /api/oauth2-redirect/confirm` 确认或取消，结果回传到原来的
+`@oauth2` 订阅。记录页和日志页的搜索历史下拉采用稳定、受视口约束的宽度。
+请求契约和 Java 适配范围见 [v0.43.0 兼容报告](docs/PocketBase-v0.43.0-Compatibility.md)。
+
 v0.41.0 还修复了空 HTML 邮件的 SMTP 纯文本格式和小图片预览。官方项目现于
 [ganigeorgiev.com/pocketbase/pocketbase](https://ganigeorgiev.com/pocketbase/pocketbase)
 发布；本 Java 项目的代码仓库和分发渠道继续使用 GitHub。
@@ -133,7 +138,7 @@ v0.41.0 还修复了空 HTML 邮件的 SMTP 纯文本格式和小图片预览。
 然后正常启动即可：
 
 ```bash
-java -jar target/pocketbase-java-0.6.2-all.jar start
+java -jar target/pocketbase-java-0.7.0-all.jar start
 ```
 
 SQLite 数据库会自动创建在 `<server.data-dir>/pocketbase.db`，不需要单独启动
@@ -168,9 +173,9 @@ cp config/application-production.properties.example config/application-productio
 可以在运行时选择 profile，优先级从高到低如下：
 
 ```bash
-java -jar target/pocketbase-java-0.6.2-all.jar start --profile dev
-java -Dapp.profile=dev -jar target/pocketbase-java-0.6.2-all.jar start
-PB_PROFILE=dev java -jar target/pocketbase-java-0.6.2-all.jar start
+java -jar target/pocketbase-java-0.7.0-all.jar start --profile dev
+java -Dapp.profile=dev -jar target/pocketbase-java-0.7.0-all.jar start
+PB_PROFILE=dev java -jar target/pocketbase-java-0.7.0-all.jar start
 ```
 
 也可以在基础配置中设置 `app.profile=dev`。Maven Profile 仅在构建期生效，

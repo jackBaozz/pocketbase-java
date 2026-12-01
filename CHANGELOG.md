@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- 对齐官方 PocketBase v0.43.0 的 Java/React 适用增量。OAuth2 回调改为独立 HTML；IP 变更时使用 `POST /api/oauth2-redirect/confirm` 确认或取消，并一次性通过原 `@oauth2` 订阅回传结果。
+- 记录页与日志页共用固定宽度的搜索历史下拉，保留仅本次浏览器会话保存历史的策略；管理后台新增无 JavaScript 提示，更新九语言资源并重新构建前端。
+- 添加路由、OAuth2 回调、关系路径、浏览器与原生回归。Go `App.WithContext`、JSVM `TimeoutContext` 等嵌入式接口与 Java 的对应范围见 [v0.43.0 兼容报告](docs/PocketBase-v0.43.0-Compatibility.md)。
+
 ## 0.6.2
 
 - 完成 PocketBase v0.42.3 适配的审查修复。保留改密请求的审计身份，统一移除 OAuth2 回调日志中的查询参数。

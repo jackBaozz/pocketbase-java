@@ -110,6 +110,10 @@
     "reset": "Reset"
   },
   "common": {
+    "javascript_required": "PocketBase UI requires JavaScript to work.",
+    "search_history": "Search history",
+    "search_history_empty": "Your recent searches will show up here.",
+    "remove_search_history_entry": "Remove from search history",
     "loading": "Loading...",
     "error": "Error",
     "success": "Success",

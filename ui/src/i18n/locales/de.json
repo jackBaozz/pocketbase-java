@@ -33,6 +33,10 @@
     "auto": "Automatisch"
   },
   "common": {
+    "javascript_required": "Die PocketBase-Oberfläche benötigt JavaScript.",
+    "search_history": "Suchverlauf",
+    "search_history_empty": "Ihre letzten Suchanfragen werden hier angezeigt.",
+    "remove_search_history_entry": "Aus dem Suchverlauf entfernen",
     "loading": "Wird geladen...",
     "error": "Fehler",
     "success": "Erfolg",

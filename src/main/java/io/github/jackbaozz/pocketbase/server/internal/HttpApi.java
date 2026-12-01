@@ -27,11 +27,11 @@ import java.util.Optional;
 public final class HttpApi implements HttpHandler {
   private static final long DEFAULT_MAX_BODY_SIZE = 32L << 20;
   private static final long MAX_BACKUP_UPLOAD_SIZE = 256L << 20;
-  private static final String BODY_LIMIT_ATTRIBUTE = "pocketbase.bodyLimit";
-  private static final String SETTINGS_ATTRIBUTE = "pocketbase.settings";
   private static final int REALTIME_CLIENT_ID_MAX_LENGTH = 255;
   private static final int REALTIME_SUBSCRIPTIONS_MAX_COUNT = 1000;
   private static final int REALTIME_SUBSCRIPTION_MAX_LENGTH = 2500;
+  private static final String OAUTH2_REDIRECT_PATH = "/api/oauth2-redirect";
+  private static final String OAUTH2_CONFIRM_PATH = OAUTH2_REDIRECT_PATH + "/confirm";
 
   public record Route(String method, String path) {
   }
@@ -58,8 +58,9 @@ public final class HttpApi implements HttpHandler {
           new Route("GET", "/api/collections/{collection}/records/{id}"),
           new Route("PATCH", "/api/collections/{collection}/records/{id}"),
           new Route("DELETE", "/api/collections/{collection}/records/{id}"),
-          new Route("GET", "/api/oauth2-redirect"),
-          new Route("POST", "/api/oauth2-redirect"),
+          new Route("GET", OAUTH2_REDIRECT_PATH),
+          new Route("POST", OAUTH2_REDIRECT_PATH),
+          new Route("POST", OAUTH2_CONFIRM_PATH),
           new Route("GET", "/api/collections/{collection}/auth-methods"),
           new Route("POST", "/api/collections/{collection}/auth-refresh"),
           new Route("POST", "/api/collections/{collection}/auth-with-password"),
@@ -98,6 +99,8 @@ public final class HttpApi implements HttpHandler {
   private final ActivityLogDispatcher activityLogs;
   private final HttpCorsPolicy cors;
   private final HttpRateLimiter rateLimiter = new HttpRateLimiter();
+  // JDK 17's HttpExchange attributes are shared by all exchanges on the same HttpContext.
+  private final ThreadLocal<RequestContext> requestContext = new ThreadLocal<>();
 
   public HttpApi(StorageEngine store, RealtimeHub realtimeHub) {
     this(store, realtimeHub, null);
@@ -139,16 +142,18 @@ public final class HttpApi implements HttpHandler {
       requestPrincipal = principal(exchange).orElse(null);
       Map<String, Object> settings =
           !adminRoute || requestPrincipal != null ? store.getSettings(Map.of()) : Map.of();
-      exchange.setAttribute(SETTINGS_ATTRIBUTE, settings);
       if (!HttpIpPolicy.superuserAllowed(exchange, settings, requestPrincipal)) {
         throw new ApiException(403, "You are not allowed to perform this request.");
       }
+      long bodyLimit = DEFAULT_MAX_BODY_SIZE;
       if (!adminRoute) {
         RateLimitContext rateContext = rateLimitContext(path, method);
         rateLimiter.check(
             exchange, settings, requestPrincipal, rateContext.labels(), rateContext.limiterId());
-        enforceBodyLimit(exchange, requestBodyLimit(path, method));
+        bodyLimit = requestBodyLimit(path, method);
+        enforceBodyLimit(exchange, bodyLimit);
       }
+      requestContext.set(new RequestContext(settings, bodyLimit));
 
       // An explicitly supplied invalid token is not an anonymous request. Keep this
       // fallback after the existing IP, rate and body-limit checks, as upstream does.
@@ -172,10 +177,7 @@ public final class HttpApi implements HttpHandler {
         return;
       }
       if (path.equals("/api/realtime") && "GET".equals(method)) {
-        realtimeHub.connect(
-            exchange,
-            HttpIpPolicy.realIp(
-                exchange, HttpIpPolicy.section(requestSettings(exchange), "trustedProxy")));
+        realtimeHub.connect(exchange, realtimeIp(exchange));
         return;
       }
       if (path.equals("/ping") && "GET".equals(method)) {
@@ -190,10 +192,11 @@ public final class HttpApi implements HttpHandler {
         if (response == NoContent.INSTANCE) {
           status = 204;
           sendNoContent(exchange);
-        } else if (response instanceof RedirectResponse redirect) {
-          status = redirect.status();
-          activityWarning = redirect.warning();
-          sendRedirect(exchange, redirect.status(), redirect.location());
+        } else if (response instanceof OAuth2RedirectPage page) {
+          status = page.status();
+          activityWarning = page.warning();
+          sendBytes(exchange, status, page.body().getBytes(StandardCharsets.UTF_8),
+              "text/html; charset=utf-8");
         } else {
           status = 200;
           sendJson(exchange, 200, response);
@@ -236,7 +239,7 @@ public final class HttpApi implements HttpHandler {
       System.out.printf(
           "%s %s %d (%dms)%s%n",
           method, path, logStatus, elapsedMs, streamSuffix);
-      if (shouldLogActivity(path, method, status)) {
+      if (shouldLogActivity(path, method, status, activityWarning)) {
         try {
           // Use the identity accepted on entry even when this request revoked its own token.
           if (activityLogs == null) {
@@ -264,6 +267,7 @@ public final class HttpApi implements HttpHandler {
           // Activity logging must never change the API response.
         }
       }
+      requestContext.remove();
       exchange.close();
     }
   }
@@ -414,7 +418,6 @@ public final class HttpApi implements HttpHandler {
   }
 
   private void enforceBodyLimit(HttpExchange exchange, long limit) {
-    exchange.setAttribute(BODY_LIMIT_ATTRIBUTE, limit);
     String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
     if (contentLength == null || contentLength.isBlank()) {
       return;
@@ -458,6 +461,20 @@ public final class HttpApi implements HttpHandler {
   private Object routeApi(HttpExchange exchange, String path) throws IOException {
     String method = exchange.getRequestMethod();
     List<String> segments = segments(path);
+    if (isOAuth2RedirectPath(segments)) {
+      if ("GET".equals(method) || "HEAD".equals(method) || "POST".equals(method)) {
+        return oauth2SubscriptionRedirect(exchange);
+      }
+      exchange.getResponseHeaders().set("Allow", "GET, HEAD, POST");
+      throw new ApiException(405, "Method not allowed.");
+    }
+    if (isOAuth2ConfirmationPath(segments)) {
+      if ("POST".equals(method)) {
+        return oauth2RedirectConfirmation(exchange);
+      }
+      exchange.getResponseHeaders().set("Allow", "POST");
+      throw new ApiException(405, "Method not allowed.");
+    }
     Map<String, String> query = query(exchange);
     RuleRequestContext ruleRequest = RuleRequestContext.of(query, requestHeaders(exchange));
 
@@ -476,9 +493,6 @@ public final class HttpApi implements HttpHandler {
       RequestPrincipal principal = principal(exchange).orElse(null);
       requireSuperuser(principal);
       return store.runSql(readJson(exchange));
-    }
-    if (isOAuth2RedirectPath(segments) && ("GET".equals(method) || "POST".equals(method))) {
-      return oauth2SubscriptionRedirect(exchange);
     }
     if (segments.size() >= 2 && "settings".equals(segments.get(1))) {
       RequestPrincipal principal = principal(exchange).orElse(null);
@@ -764,13 +778,7 @@ public final class HttpApi implements HttpHandler {
       throws IOException {
     RequestPrincipal principal = principal(exchange).orElse(null);
     RealtimeSubscriptionInput input = readRealtimeSubscriptionInput(exchange, query);
-    realtimeHub.subscribe(
-        input.clientId(),
-        input.subscriptions(),
-        input.options(),
-        principal,
-        HttpIpPolicy.realIp(
-            exchange, HttpIpPolicy.section(requestSettings(exchange), "trustedProxy")));
+    realtimeHub.subscribe(input.clientId(), input.subscriptions(), input.options(), principal);
     return NoContent.INSTANCE;
   }
 
@@ -1190,7 +1198,7 @@ public final class HttpApi implements HttpHandler {
   private Map<String, Object> healthResponse(HttpExchange exchange, RequestPrincipal principal) {
     Map<String, Object> data = new LinkedHashMap<>();
     if (principal != null && principal.superuser()) {
-      Map<String, Object> settings = requestSettings(exchange);
+      Map<String, Object> settings = requestSettings();
       Map<String, Object> trustedProxy = HttpIpPolicy.section(settings, "trustedProxy");
       data.put("canBackup", store.canBackup());
       data.put("realIP", HttpIpPolicy.realIp(exchange, trustedProxy));
@@ -1252,67 +1260,45 @@ public final class HttpApi implements HttpHandler {
     return value == null || value.isNull() ? "" : value.asText("");
   }
 
-  private RedirectResponse oauth2SubscriptionRedirect(HttpExchange exchange) throws IOException {
+  private OAuth2RedirectPage oauth2SubscriptionRedirect(HttpExchange exchange) {
     Map<String, String> values;
     try {
-      values =
-          "GET".equals(exchange.getRequestMethod()) ? query(exchange) : formOrJsonValues(exchange);
+      String rawQuery = exchange.getRequestURI().getRawQuery();
+      values = "POST".equals(exchange.getRequestMethod())
+          ? OAuth2RedirectInput.body(store.mapper(), exchange.getRequestHeaders().getFirst("Content-Type"),
+              readRequestBytes(exchange), rawQuery, "state", "code", "error", "user")
+          : OAuth2RedirectInput.query(rawQuery);
     } catch (RuntimeException | IOException e) {
-      return oauth2Redirect(exchange, false, "Failed to read OAuth2 redirect data.");
+      return OAuth2RedirectPage.result(false, "Failed to read OAuth2 redirect data.");
     }
     String state = values.getOrDefault("state", "");
-    String code = values.getOrDefault("code", "");
-    String error = values.getOrDefault("error", "");
-    if (state.isBlank()) {
-      return oauth2Redirect(exchange, false, "Missing OAuth2 state parameter.");
+    if (state.isEmpty()) {
+      return OAuth2RedirectPage.result(false, "Missing OAuth2 state parameter.");
     }
-
-    Map<String, Object> payload = new LinkedHashMap<>();
-    payload.put("state", state);
-    payload.put("code", code);
-    if (!error.isBlank()) {
-      payload.put("error", error);
-    }
-    String remoteIp =
-        HttpIpPolicy.realIp(
-            exchange, HttpIpPolicy.section(requestSettings(exchange), "trustedProxy"));
-    if (!realtimeHub.sendOAuth2Redirect(state, remoteIp, payload)) {
-      return oauth2Redirect(exchange, false, "Missing or invalid OAuth2 subscription client or IP.");
-    }
-    if (!error.isBlank() || code.isBlank()) {
-      return oauth2Redirect(exchange, false, "OAuth2 redirect returned an error or no code.");
-    }
-    String appleUser = values.getOrDefault("user", "");
-    String warning = !appleUser.isBlank() && !OAuth2Support.storeAppleRedirectName(store.mapper(), code, appleUser)
-        ? "OAuth2 redirect did not provide a usable Apple profile name."
-        : null;
-    return oauth2Redirect(exchange, true, warning);
+    String remoteIp = realtimeIp(exchange);
+    RealtimeHub.OAuth2Result result = realtimeHub.oauth2Redirect(state, remoteIp,
+        values.getOrDefault("code", ""), values.getOrDefault("error", ""), values.getOrDefault("user", ""));
+    return result.confirmationKey().isEmpty()
+        ? OAuth2RedirectPage.result(result.success(), result.warning())
+        : OAuth2RedirectPage.confirm(state, result.confirmationKey(), result.connectionIp(),
+            remoteIp, result.warning(), OAUTH2_CONFIRM_PATH);
   }
 
-  private RedirectResponse oauth2Redirect(HttpExchange exchange, boolean success, String warning) {
-    int status = "GET".equals(exchange.getRequestMethod()) ? 307 : 303;
-    String location =
-        success ? "../_/#/auth/oauth2-redirect-success" : "../_/#/auth/oauth2-redirect-failure";
-    return new RedirectResponse(status, location, warning);
+  private OAuth2RedirectPage oauth2RedirectConfirmation(HttpExchange exchange) {
+    Map<String, String> values;
+    try {
+      values = OAuth2RedirectInput.body(store.mapper(), exchange.getRequestHeaders().getFirst("Content-Type"),
+          readRequestBytes(exchange), exchange.getRequestURI().getRawQuery(), "state", "key");
+    } catch (RuntimeException | IOException e) {
+      return OAuth2RedirectPage.result(false, "Failed to read OAuth2 redirect confirm data.");
+    }
+    RealtimeHub.OAuth2Result result = realtimeHub.confirmOAuth2Redirect(
+        values.getOrDefault("state", ""), realtimeIp(exchange), values.getOrDefault("key", ""));
+    return OAuth2RedirectPage.result(result.success(), result.warning());
   }
 
-  private Map<String, String> formOrJsonValues(HttpExchange exchange) throws IOException {
-    String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
-    byte[] bytes = readRequestBytes(exchange);
-    if (bytes.length == 0) {
-      return Map.of();
-    }
-    if (isFormUrlEncoded(contentType)) {
-      return query(new String(bytes, StandardCharsets.UTF_8));
-    }
-    JsonNode body = store.mapper().readTree(bytes);
-    if (body == null || !body.isObject()) {
-      return Map.of();
-    }
-    Map<String, String> values = new LinkedHashMap<>();
-    body.fields()
-        .forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asText("")));
-    return values;
+  private String realtimeIp(HttpExchange exchange) {
+    return HttpIpPolicy.realIp(exchange, HttpIpPolicy.section(requestSettings(), "trustedProxy"));
   }
 
   private RecordInput readRecordInput(HttpExchange exchange) throws IOException {
@@ -1450,7 +1436,7 @@ public final class HttpApi implements HttpHandler {
         .verifyFileToken(query(exchange).get("token"))
         .filter(RequestPrincipal::superuser)
         .filter(
-            candidate -> HttpIpPolicy.superuserAllowed(exchange, requestSettings(exchange), candidate))
+            candidate -> HttpIpPolicy.superuserAllowed(exchange, requestSettings(), candidate))
         .orElseThrow(
             () -> new ApiException(403, "Insufficient permissions to access the resource."));
     List<String> segments = segments(path);
@@ -1479,7 +1465,7 @@ public final class HttpApi implements HttpHandler {
     return store
         .verifyFileToken(token)
         .filter(
-            candidate -> HttpIpPolicy.superuserAllowed(exchange, requestSettings(exchange), candidate));
+            candidate -> HttpIpPolicy.superuserAllowed(exchange, requestSettings(), candidate));
   }
 
   private void serveAdmin(HttpExchange exchange, String path) throws IOException {
@@ -1505,8 +1491,7 @@ public final class HttpApi implements HttpHandler {
   }
 
   private byte[] readRequestBytes(HttpExchange exchange) throws IOException {
-    Object configured = exchange.getAttribute(BODY_LIMIT_ATTRIBUTE);
-    long limit = configured instanceof Number number ? number.longValue() : DEFAULT_MAX_BODY_SIZE;
+    long limit = requestContext.get().bodyLimit();
     try (InputStream input = exchange.getRequestBody();
         ByteArrayOutputStream output = new ByteArrayOutputStream()) {
       byte[] buffer = new byte[8192];
@@ -1543,15 +1528,15 @@ public final class HttpApi implements HttpHandler {
     exchange.sendResponseHeaders(204, -1);
   }
 
-  private void sendRedirect(HttpExchange exchange, int status, String location) throws IOException {
-    exchange.getResponseHeaders().set("Location", location);
-    exchange.sendResponseHeaders(status, -1);
-  }
-
   private void sendBytes(HttpExchange exchange, int status, byte[] body, String contentType)
       throws IOException {
     byte[] bytes = body == null ? new byte[0] : body;
     exchange.getResponseHeaders().set("Content-Type", contentType);
+    if ("HEAD".equals(exchange.getRequestMethod())) {
+      exchange.getResponseHeaders().set("Content-Length", String.valueOf(bytes.length));
+      exchange.sendResponseHeaders(status, -1);
+      return;
+    }
     exchange.sendResponseHeaders(status, bytes.length);
     try (OutputStream output = exchange.getResponseBody()) {
       output.write(bytes);
@@ -1571,13 +1556,14 @@ public final class HttpApi implements HttpHandler {
         .set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=()");
   }
 
-  private boolean shouldLogActivity(String path, String method, int status) {
+  private boolean shouldLogActivity(String path, String method, int status, String warning) {
     if (status <= 0 || "OPTIONS".equals(method) || path == null || !path.startsWith("/api/")) {
       return false;
     }
     boolean logsRoute = path.equals("/api/logs") || path.startsWith("/api/logs/");
     return !path.equals("/api/health")
         && !(path.equals("/api/realtime") && "GET".equals(method))
+        && !(status < 400 && warning == null && isOAuth2RedirectPath(segments(path)))
         && (!logsRoute || status >= 400);
   }
 
@@ -1590,7 +1576,8 @@ public final class HttpApi implements HttpHandler {
       return rawPath;
     }
     try {
-      if (isOAuth2RedirectPath(segments(path))) {
+      List<String> parts = segments(path);
+      if (isOAuth2RedirectPath(parts) || isOAuth2ConfirmationPath(parts)) {
         return rawPath;
       }
     } catch (IllegalArgumentException malformedPath) {
@@ -1601,7 +1588,11 @@ public final class HttpApi implements HttpHandler {
   }
 
   private boolean isOAuth2RedirectPath(List<String> segments) {
-    return segments.size() == 2 && "api".equals(segments.get(0)) && "oauth2-redirect".equals(segments.get(1));
+    return segments.equals(List.of("api", "oauth2-redirect"));
+  }
+
+  private boolean isOAuth2ConfirmationPath(List<String> segments) {
+    return segments.equals(List.of("api", "oauth2-redirect", "confirm"));
   }
 
   private String redactQuery(String rawQuery) {
@@ -1697,7 +1688,7 @@ public final class HttpApi implements HttpHandler {
 
   private AuthOriginContext authOriginContext(HttpExchange exchange) {
     String userAgent = exchange.getRequestHeaders().getFirst("User-Agent");
-    Map<String, Object> settings = requestSettings(exchange);
+    Map<String, Object> settings = requestSettings();
     return new AuthOriginContext(
         HttpIpPolicy.realIp(exchange, HttpIpPolicy.section(settings, "trustedProxy")), userAgent);
   }
@@ -1720,26 +1711,20 @@ public final class HttpApi implements HttpHandler {
                   .orElse(false);
     }
     if (superuserResponse
-        && !HttpIpPolicy.superuserIpAllowed(exchange, requestSettings(exchange))) {
+        && !HttpIpPolicy.superuserIpAllowed(exchange, requestSettings())) {
       throw new ApiException(403, "You are not allowed to perform this request.");
     }
   }
 
   private void requireSuperuserAuthIp(HttpExchange exchange, String collection) {
     if (SystemCollections.isSuperuserIdentifier(collection)
-        && !HttpIpPolicy.superuserIpAllowed(exchange, requestSettings(exchange))) {
+        && !HttpIpPolicy.superuserIpAllowed(exchange, requestSettings())) {
       throw new ApiException(403, "You are not allowed to perform this request.");
     }
   }
 
-  private Map<String, Object> requestSettings(HttpExchange exchange) {
-    Object value = exchange.getAttribute(SETTINGS_ATTRIBUTE);
-    if (value instanceof Map<?, ?> map) {
-      return Unsafe.stringObjectMap(map);
-    }
-    Map<String, Object> settings = store.getSettings(Map.of());
-    exchange.setAttribute(SETTINGS_ATTRIBUTE, settings);
-    return settings;
+  private Map<String, Object> requestSettings() {
+    return requestContext.get().settings();
   }
 
   private Map<String, Object> errorBody(int status, String message, Object data) {
@@ -1961,7 +1946,7 @@ public final class HttpApi implements HttpHandler {
   private record ServedFile(Path path, String contentType) {
   }
 
-  private record RedirectResponse(int status, String location, String warning) {
+  private record RequestContext(Map<String, Object> settings, long bodyLimit) {
   }
 
   private record BatchTarget(List<String> segments, Map<String, String> query) {

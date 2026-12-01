@@ -110,6 +110,10 @@
     "reset": "Réinitialiser"
   },
   "common": {
+    "javascript_required": "L’interface de PocketBase nécessite JavaScript.",
+    "search_history": "Historique des recherches",
+    "search_history_empty": "Vos recherches récentes apparaîtront ici.",
+    "remove_search_history_entry": "Retirer de l’historique des recherches",
     "loading": "Chargement...",
     "error": "Erreur",
     "success": "Succès",

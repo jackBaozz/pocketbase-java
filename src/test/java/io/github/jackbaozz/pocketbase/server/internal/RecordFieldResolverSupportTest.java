@@ -90,6 +90,23 @@ class RecordFieldResolverSupportTest {
     assertTrue(RecordFieldResolverSupport.validPath(store, posts, "author.secret", true));
   }
 
+  @Test
+  void keepsRelationPathsWithPotentiallyCollidingJoinNamesIndependent() {
+    CollectionSchema leaf = collection("leaf_id", "leaf", field("name", "text", null, 1, false));
+    CollectionSchema mid = collection("mid_id", "mid",
+        field("b_c", "relation", leaf.id, 1, false), field("c", "relation", leaf.id, 1, false));
+    CollectionSchema root = collection("root_id", "root",
+        field("a", "relation", mid.id, 1, false), field("a_b", "relation", mid.id, 1, false));
+    TestStore store = new TestStore(List.of(leaf, mid, root), Map.of(
+        leaf.id, List.of(Map.of("id", "left", "name", "Left"), Map.of("id", "right", "name", "Right")),
+        mid.id, List.of(Map.of("id", "middle", "b_c", "left", "c", "right"))));
+    RuleEvaluator.Context context = RecordFieldResolverSupport.context(
+        store, root, Map.of("id", "record", "a", "middle", "a_b", "middle"),
+        Map.of(), Map.of(), "GET", null, false, false);
+    assertTrue(RuleEvaluator.matches("a.b_c.name = 'Left' && a_b.c.name = 'Right'", context));
+    assertFalse(RuleEvaluator.matches("a.b_c.name = 'Right' || a_b.c.name = 'Left'", context));
+  }
+
   private static CollectionSchema collection(String id, String name, FieldSchema... fields) {
     CollectionSchema collection = new CollectionSchema();
     collection.id = id;

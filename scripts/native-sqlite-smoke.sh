@@ -93,9 +93,23 @@ if len(items) != 1 or items[0].get("title") != "native sqlite":
 '
 }
 
+assert_oauth2_and_admin_routes() {
+  local oauth_status
+  oauth_status="$(curl --silent --show-error --output "${work_dir}/oauth2.html" --write-out '%{http_code}' \
+    --header 'Content-Type: application/xml' --data '<Confirm><State>missing-client</State></Confirm>' \
+    "${base_url}/api/oauth2-redirect/confirm")"
+  if [[ "${oauth_status}" != 400 ]] || ! grep -Fq '<title>Authentication failed</title>' "${work_dir}/oauth2.html"; then
+    echo 'Native OAuth2 confirmation did not return the expected HTML failure page' >&2
+    return 1
+  fi
+  curl --fail --silent --show-error --output "${work_dir}/admin.html" "${base_url}/_/"
+  grep -Fq '<noscript>PocketBase UI requires JavaScript to work.</noscript>' "${work_dir}/admin.html"
+}
+
 start_server
 wait_for_health
 assert_cors_policy
+assert_oauth2_and_admin_routes
 
 curl --fail-with-body --silent --show-error \
   --header 'Content-Type: application/json' \
@@ -124,4 +138,4 @@ assert_cors_policy
 token="$(login)"
 assert_persisted_record
 
-echo "Native SQLite persistence and CORS smoke passed."
+echo "Native SQLite persistence, CORS, OAuth2 and Admin UI smoke passed."

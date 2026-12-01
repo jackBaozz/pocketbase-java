@@ -357,7 +357,7 @@ public class AdminUiPlaywrightTest {
     assertEquals("noopener noreferrer", docsLink.getAttribute("rel"));
     var versionLink = page.locator(".page-footer a.footer-link[title='PocketBase Java GitHub']");
     assertEquals("https://github.com/jackBaozz/pocketbase-java", versionLink.getAttribute("href"));
-    assertEquals("PocketBase v0.6.2", versionLink.textContent().trim());
+    assertEquals("PocketBase v0.7.0", versionLink.textContent().trim());
     assertEquals(0, page.locator("a[href^='javascript:']").count());
   }
 
@@ -391,6 +391,55 @@ public class AdminUiPlaywrightTest {
     assertHashRoute("#/logs", ".logs-page");
     assertFooterLinksAndVersion();
     assertTrue(unexpectedErrors.isEmpty(), "Unexpected browser errors: " + unexpectedErrors);
+  }
+
+  @Test
+  void testAdminShowsAnExplanationWhenJavaScriptIsDisabled() {
+    try (BrowserContext noJs = browser.newContext(new Browser.NewContextOptions().setJavaScriptEnabled(false))) {
+      Page fallback = noJs.newPage();
+      fallback.navigate(baseUrl + "/_/");
+      var notice = fallback.locator("noscript");
+      assertTrue(notice.isVisible());
+      assertEquals("PocketBase UI requires JavaScript to work.", notice.textContent());
+    }
+  }
+
+  @Test
+  void testSearchHistoryWidthStaysFixedAsQueriesChange() {
+    bootstrapAndLogin("search-history@example.com");
+    createCollectionFromBrowser("ui_search_history");
+    assertHashRoute("#/collections/ui_search_history/records", ".records-page");
+
+    String query = "title ~ '" + "long filter text ".repeat(20).trim() + "'";
+    var recordsHistory = page.locator(".records-searchbar .search-history-trigger");
+    var openHistory = page.locator(".search-history-popup:popover-open");
+    recordsHistory.click();
+    openHistory.waitFor();
+    assertEquals(400.0, openHistory.boundingBox().width, 1.0);
+    assertTrue(openHistory.textContent().contains("Your recent searches will show up here."));
+    page.keyboard().press("Escape");
+    openHistory.waitFor(new com.microsoft.playwright.Locator.WaitForOptions().setState(WaitForSelectorState.HIDDEN));
+
+    page.fill("#records-filter", query);
+    page.locator("#records-filter").press("Enter");
+    recordsHistory.click();
+    assertEquals(400.0, openHistory.boundingBox().width, 1.0);
+    assertEquals(query, openHistory.locator(".search-history-value").getAttribute("title"));
+    openHistory.locator(".search-history-remove").click();
+    assertTrue(openHistory.textContent().contains("Your recent searches will show up here."));
+
+    assertHashRoute("#/logs", ".logs-page");
+    page.setViewportSize(360, 740);
+    page.fill("#logs-filter", "level >= 0");
+    page.locator("#logs-filter").press("Enter");
+    page.fill("#logs-filter", "level = 8");
+    page.locator(".logs-searchbar .search-history-trigger").click();
+    var bounds = openHistory.boundingBox();
+    assertEquals(324.0, bounds.width, 1.0);
+    assertTrue(bounds.x >= 0 && bounds.x + bounds.width <= 360);
+    openHistory.locator(".search-history-value").click();
+    assertEquals("level >= 0", page.locator("#logs-filter").inputValue());
+    assertTrue(page.url().contains("filter=level"));
   }
 
   @Test

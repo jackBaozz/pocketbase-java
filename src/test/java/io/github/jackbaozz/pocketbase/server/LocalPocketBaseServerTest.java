@@ -8387,9 +8387,7 @@ class LocalPocketBaseServerTest {
 
     HttpResponse<String> redirect =
         rawRequest("GET", "/api/oauth2-redirect?state=test-state&code=abc123", null, null);
-    assertEquals(307, redirect.statusCode());
-    assertTrue(
-        redirect.headers().firstValue("Location").orElse("").contains("oauth2-redirect-failure"));
+    assertOAuth2Page(redirect, 400, "Authentication failed");
   }
 
   @Test
@@ -8432,9 +8430,7 @@ class LocalPocketBaseServerTest {
               null,
               null,
               Map.of("X-Test-IP", firstIp));
-      assertEquals(307, success.statusCode());
-      assertTrue(
-          success.headers().firstValue("Location").orElse("").contains("oauth2-redirect-success"));
+      assertOAuth2Page(success, 200, "Authentication completed");
       JsonNode payload = mapper.readTree(events.next("@oauth2").data());
       assertEquals(clientId, payload.get("state").asText());
       assertEquals("abc123", payload.get("code").asText());
@@ -8447,9 +8443,7 @@ class LocalPocketBaseServerTest {
               null,
               null,
               Map.of("X-Test-IP", firstIp));
-      assertEquals(307, reused.statusCode());
-      assertTrue(
-          reused.headers().firstValue("Location").orElse("").contains("oauth2-redirect-failure"));
+      assertOAuth2Page(reused, 400, "Authentication failed");
     }
 
     String secondIp = "203.0.113.20";
@@ -8498,11 +8492,21 @@ class LocalPocketBaseServerTest {
               "application/x-www-form-urlencoded",
               form.getBytes(StandardCharsets.UTF_8),
               Map.of("X-Test-IP", subscriptionIp));
-      assertEquals(303, post.statusCode());
-      assertTrue(
-          post.headers().firstValue("Location").orElse("").contains("oauth2-redirect-success"));
-      assertEquals(
-          "post-code", mapper.readTree(events.next("@oauth2").data()).get("code").asText());
+      String key = assertOAuth2ConfirmationPage(post, clientId, secondIp, subscriptionIp);
+      assertFalse(post.body().contains("post-code"));
+      assertFalse(post.body().contains("Ada"));
+      HttpResponse<String> confirmed = rawBodyRequest(
+          "POST", "/api/oauth2-redirect/confirm", null, "application/x-www-form-urlencoded",
+          ("state=" + clientId + "&key=" + key).getBytes(StandardCharsets.UTF_8),
+          Map.of("X-Test-IP", subscriptionIp));
+      assertOAuth2Page(confirmed, 200, "Authentication completed");
+      JsonNode payload = mapper.readTree(events.next("@oauth2").data());
+      assertEquals(clientId, payload.path("state").asText());
+      assertEquals("post-code", payload.path("code").asText());
+      assertFalse(payload.has("user"));
+      assertFalse(payload.has("error"));
+      assertOAuth2Page(rawRequest("POST", "/api/oauth2-redirect/confirm", null,
+          Map.of("state", clientId, "key", key)), 400, "Authentication failed");
     }
 
     String thirdIp = "203.0.113.30";
@@ -8533,13 +8537,7 @@ class LocalPocketBaseServerTest {
               null,
               null,
               Map.of("X-Test-IP", thirdIp));
-      assertEquals(307, missingCode.statusCode());
-      assertTrue(
-          missingCode
-              .headers()
-              .firstValue("Location")
-              .orElse("")
-              .contains("oauth2-redirect-failure"));
+      assertOAuth2Page(missingCode, 400, "Authentication failed");
       assertEquals("", mapper.readTree(events.next("@oauth2").data()).get("code").asText());
     }
 
@@ -8563,16 +8561,11 @@ class LocalPocketBaseServerTest {
               Map.of("clientId", clientId, "subscriptions", List.of("custom-topic", "@oauth2")),
               Map.of("X-Test-IP", "203.0.113.41"))
               .statusCode());
-      HttpResponse<String> mismatch =
-          rawRequest(
-              "GET",
-              "/api/oauth2-redirect?state=" + clientId + "&code=blocked",
-              null,
-              null,
-              Map.of("X-Test-IP", "203.0.113.41"));
-      assertEquals(307, mismatch.statusCode());
-      assertTrue(
-          mismatch.headers().firstValue("Location").orElse("").contains("oauth2-redirect-failure"));
+      HttpResponse<String> providerError = rawRequest("GET",
+          "/api/oauth2-redirect?state=" + clientId + "&code=ignored&error=access_denied",
+          null, null, Map.of("X-Test-IP", "203.0.113.41"));
+      assertOAuth2Page(providerError, 400, "Authentication failed");
+      assertEquals("access_denied", mapper.readTree(events.next("@oauth2").data()).path("error").asText());
       HttpResponse<String> removed =
           rawRequest(
               "GET",
@@ -8580,10 +8573,91 @@ class LocalPocketBaseServerTest {
               null,
               null,
               Map.of("X-Test-IP", fourthIp));
-      assertEquals(307, removed.statusCode());
-      assertTrue(
-          removed.headers().firstValue("Location").orElse("").contains("oauth2-redirect-failure"));
+      assertOAuth2Page(removed, 400, "Authentication failed");
     }
+  }
+
+  @Test
+  void oauth2ConfirmUsesSingleUseKeysAndLimitsEachStateAndIp() throws Exception {
+    start();
+    bootstrapSuperuser();
+    request("PATCH", "/api/settings", loginToken(),
+        Map.of("trustedProxy", Map.of("headers", List.of("X-Test-IP"))));
+    String connectionIp = "203.0.113.50";
+    String redirectIp = "203.0.113.51";
+    Map<String, String> redirectHeaders = Map.of("X-Test-IP", redirectIp);
+    try (SseReader events = oauth2Events(connectionIp); SseReader otherEvents = oauth2Events(connectionIp)) {
+      String state = mapper.readTree(events.next("PB_CONNECT").data()).path("clientId").asText();
+      String otherState = mapper.readTree(otherEvents.next("PB_CONNECT").data()).path("clientId").asText();
+      assertEquals(40, state.length());
+      for (int attempt = 1; attempt <= 6; attempt++) {
+        String selectedState = attempt == 6 ? otherState : state;
+        SseReader selectedEvents = attempt == 6 ? otherEvents : events;
+        assertEquals(204, rawRequest("POST", "/api/realtime", null,
+            Map.of("clientId", selectedState, "subscriptions", List.of("@oauth2")), redirectHeaders).statusCode());
+        String code = "code-" + attempt;
+        HttpResponse<String> confirmation = rawRequest("GET",
+            "/api/oauth2-redirect?state=" + selectedState + "&code=" + code, null, null, redirectHeaders);
+        String key = assertOAuth2ConfirmationPage(confirmation, selectedState, connectionIp, redirectIp);
+        Map<String, String> headers = attempt == 5 ? Map.of("X-Test-IP", "203.0.113.52") : redirectHeaders;
+        Map<String, String> data = switch (attempt) {
+          case 1 -> Map.of("state", selectedState);
+          case 2 -> Map.of("state", selectedState, "key", "incorrect-test-key");
+          default -> Map.of("state", selectedState, "key", key);
+        };
+        if (attempt == 3) {
+          // Malformed data must not consume the subscription or use an internal attempt.
+          assertOAuth2Page(rawRequest("POST", "/api/oauth2-redirect/confirm", null,
+              Map.of("state", selectedState, "key", 27), headers), 400, "Authentication failed");
+        }
+        HttpResponse<String> result = rawRequest("POST", "/api/oauth2-redirect/confirm", null, data, headers);
+        JsonNode event = mapper.readTree(selectedEvents.next("@oauth2").data());
+        assertEquals(selectedState, event.path("state").asText());
+        if (attempt == 1 || attempt == 2 || attempt == 4) {
+          assertOAuth2Page(result, 400, "Authentication failed");
+          assertEquals("", event.path("code").asText());
+          assertEquals(switch (attempt) {
+            case 1 -> "Cancelled authentication.";
+            case 2 -> "Missing or invalid OAuth2 client data.";
+            default -> "Too many attempts, please try again later.";
+          }, event.path("error").asText());
+        } else {
+          assertOAuth2Page(result, 200, "Authentication completed");
+          assertEquals(code, event.path("code").asText());
+          assertFalse(event.has("error"));
+        }
+      }
+    }
+  }
+
+  private SseReader oauth2Events(String ip) throws Exception {
+    HttpResponse<InputStream> response = http.send(
+        HttpRequest.newBuilder(URI.create(server.baseUrl() + "/api/realtime"))
+            .header("Accept", "text/event-stream").header("X-Test-IP", ip).GET().build(),
+        HttpResponse.BodyHandlers.ofInputStream());
+    assertEquals(200, response.statusCode());
+    return new SseReader(response.body());
+  }
+
+  private static void assertOAuth2Page(HttpResponse<String> response, int status, String title) {
+    assertEquals(status, response.statusCode());
+    assertEquals("text/html; charset=utf-8", response.headers().firstValue("Content-Type").orElseThrow());
+    assertTrue(response.headers().firstValue("Location").isEmpty());
+    assertTrue(response.body().contains("<title>" + title + "</title>"));
+  }
+
+  private static String assertOAuth2ConfirmationPage(
+      HttpResponse<String> response, String state, String originalIp, String callbackIp) {
+    assertOAuth2Page(response, 200, "Confirm authentication");
+    assertTrue(response.body().contains("<form action=\"/api/oauth2-redirect/confirm\" method=\"POST\""));
+    assertTrue(response.body().contains("name=\"state\" value=\"" + state + "\""));
+    assertTrue(response.body().contains("<strong>" + originalIp + "</strong>"));
+    assertTrue(response.body().contains("<strong>" + callbackIp + "</strong>"));
+    assertTrue(response.body().contains("Cancel authentication</button>"));
+    assertFalse(response.body().contains("window.close()"));
+    Matcher matcher = Pattern.compile("name=\"key\" value=\"([^\"]{50})\"").matcher(response.body());
+    assertTrue(matcher.find());
+    return matcher.group(1);
   }
 
   @Test
@@ -8593,21 +8667,24 @@ class LocalPocketBaseServerTest {
     String token = loginToken();
     request("PATCH", "/api/settings", token, Map.of("logs", Map.of("minLevel", 4)));
 
-    List<String> callbackPaths = List.of("/api/oauth2-redirect", "/api/oauth2-redirect/", "/api//oauth2-redirect");
+    List<String> callbackPaths = List.of("/api/oauth2-redirect", "/api/oauth2-redirect/", "/api//oauth2-redirect",
+        "/api/oauth2-redirect/confirm");
     for (String path : callbackPaths) {
+      boolean confirm = path.endsWith("/confirm");
       HttpResponse<String> response = rawRequest(
-          "GET", path + "?state=missing-test-client&code=local-callback-value", null, null);
-      assertEquals(307, response.statusCode());
-      assertEquals("../_/#/auth/oauth2-redirect-failure", response.headers().firstValue("Location").orElseThrow());
+          confirm ? "POST" : "GET", path + "?state=missing-test-client&code=local-callback-value&key=private-test-key",
+          null, confirm ? Map.of("state", "missing-test-client", "key", "private-test-key") : null);
+      assertOAuth2Page(response, 400, "Authentication failed");
     }
     JsonNode warnings = waitForLogs("level = 4", token, callbackPaths.size()).path("items");
     List<String> loggedPaths = new java.util.ArrayList<>();
     for (JsonNode log : warnings) {
       loggedPaths.add(log.path("data").path("url").asText());
-      assertEquals(307, log.path("data").path("status").asInt());
-      assertEquals("Missing or invalid OAuth2 subscription client or IP.", log.path("data").path("error").asText());
+      assertEquals(400, log.path("data").path("status").asInt());
+      assertEquals("Missing or invalid OAuth2 subscription client.", log.path("data").path("error").asText());
       assertFalse(log.toString().contains("local-callback-value"));
       assertFalse(log.toString().contains("missing-test-client"));
+      assertFalse(log.toString().contains("private-test-key"));
     }
     assertEquals(callbackPaths.stream().sorted().toList(), loggedPaths.stream().sorted().toList());
   }

@@ -110,6 +110,10 @@
     "reset": "重置"
   },
   "common": {
+    "javascript_required": "PocketBase 管理界面需要启用 JavaScript。",
+    "search_history": "搜索历史",
+    "search_history_empty": "最近的搜索会显示在这里。",
+    "remove_search_history_entry": "从搜索历史中移除",
     "loading": "加载中...",
     "error": "错误",
     "success": "成功",

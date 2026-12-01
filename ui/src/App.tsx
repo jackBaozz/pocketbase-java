@@ -57,6 +57,7 @@ import type {
   RefObject
 } from "react";
 import type { TFunction } from "i18next";
+import { version } from "../package.json";
 import { AuthActionPages } from "./AuthActionPages";
 import { DropdownSelect } from "./components/DropdownSelect";
 import { FieldEditor } from "./components/FieldEditor";
@@ -82,6 +83,7 @@ import { buildIndex, IndexManager, parseIndex } from "./components/IndexManager"
 import type { ConfirmRequest } from "./components/ConfirmDialog";
 import { RecordFieldControl } from "./components/RecordFieldControl";
 import { RefreshButton } from "./components/RefreshButton";
+import { SearchHistory } from "./components/SearchHistory";
 import { FileFieldControl } from "./components/FileFieldControl";
 import { OAuthProviderOrder } from "./components/OAuthProviderOrder";
 import { PasswordInput } from "./components/PasswordInput";
@@ -3128,11 +3130,11 @@ function AdminApp({ hash, setHash }: { hash: string; setHash: (hash: string) => 
                   isLogStatsLoading={isLogStatsLoading}
                   isLogFirstLoadReady={isLogFirstLoadReady}
                   onFilter={setLogFilterDraft}
-                  onApply={() => {
-                    setLogFilter(logFilterDraft);
+                  onApply={(filter) => {
+                    setLogFilter(filter);
                     setLogRoutePage(1);
                     setLogRouteId("");
-                    replaceLogRoute(logFilterDraft, 1, includeSuperuserRequests, "", logTimeRange);
+                    replaceLogRoute(filter, 1, includeSuperuserRequests, "", logTimeRange);
                     requestLogRefresh();
                   }}
                   onIncludeSuperuserRequests={(value) => {
@@ -3563,7 +3565,7 @@ function PageFooterRight() {
         title="PocketBase Java GitHub"
       >
         <GithubMarkIcon />
-        <span>PocketBase v0.6.2</span>
+        <span>PocketBase v{version}</span>
       </a>
     </div>
   );
@@ -4375,6 +4377,12 @@ function RecordsView(props: RecordsViewProps) {
           <datalist id="records-search-history">
             {searchHistory.map((value) => <option key={value} value={value} />)}
           </datalist>
+          <SearchHistory items={searchHistory} onSelect={(filter) => {
+            const next = { ...draft, filter };
+            setDraft(next);
+            rememberSearch(filter);
+            props.onApply(next);
+          }} onRemove={(filter) => setSearchHistory(removeSearchHistory(searchHistoryKey, filter))} />
         </div>
         <label className="compact-field sort-field">
           {t("collections.sort", "Sort")}
@@ -7162,7 +7170,7 @@ type LogsViewProps = {
   isLogStatsLoading: boolean;
   isLogFirstLoadReady: boolean;
   onFilter: (value: string) => void;
-  onApply: () => void;
+  onApply: (filter: string) => void;
   onIncludeSuperuserRequests: (value: boolean) => void;
   onTimeRange: (range: LogTimeRange) => void;
   onClearTimeRange: () => void;
@@ -7253,9 +7261,9 @@ function LogsView(props: LogsViewProps) {
     props.onNotify(t("logs.exported_selected", "Selected logs downloaded"));
   }
 
-  function apply() {
-    setSearchHistory(writeSearchHistory("pbj_log_search_history", props.filter));
-    props.onApply();
+  function apply(filter = props.filter) {
+    setSearchHistory(writeSearchHistory("pbj_log_search_history", filter));
+    props.onApply(filter);
   }
 
   function chartIndex(event: { currentTarget: HTMLDivElement; clientX: number }) {
@@ -7516,8 +7524,12 @@ function LogsView(props: LogsViewProps) {
           <datalist id="logs-search-history">
             {searchHistory.map((value) => <option key={value} value={value} />)}
           </datalist>
+          <SearchHistory items={searchHistory} onSelect={(filter) => {
+            props.onFilter(filter);
+            apply(filter);
+          }} onRemove={(filter) => setSearchHistory(removeSearchHistory("pbj_log_search_history", filter))} />
         </div>
-        <button className="subtle apply-button" onClick={apply} disabled={props.loading}>
+        <button className="subtle apply-button" onClick={() => apply()} disabled={props.loading}>
           <ListFilter size={16} />
           {t("actions.apply", "Apply")}
         </button>
@@ -10801,8 +10813,8 @@ function readStringArray(key: string) {
 function readSearchHistory(key: string) {
   // Filters can contain personal data. Keep suggestions only for this browser
   // session and clear the previous persistent implementation on first use.
-  localStorage.removeItem(key);
   try {
+    localStorage.removeItem(key);
     const parsed = JSON.parse(sessionStorage.getItem(key) || "[]");
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
   } catch {
@@ -10814,6 +10826,14 @@ function writeSearchHistory(key: string, value: string) {
   const term = value.trim();
   const previous = readSearchHistory(key);
   const next = term ? [term, ...previous.filter((item) => item !== term)].slice(0, SEARCH_HISTORY_LIMIT) : previous;
+  return storeSearchHistory(key, next);
+}
+
+function removeSearchHistory(key: string, value: string) {
+  return storeSearchHistory(key, readSearchHistory(key).filter((item) => item !== value));
+}
+
+function storeSearchHistory(key: string, next: string[]) {
   try {
     sessionStorage.setItem(key, JSON.stringify(next));
   } catch {

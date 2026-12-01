@@ -22,6 +22,15 @@ final class MultipartFormData {
   }
 
   static MultipartFormData parse(String contentType, byte[] body, ObjectMapper mapper) {
+    return parse(contentType, body, mapper, false);
+  }
+
+  static MultipartFormData parseTextFields(String contentType, byte[] body, ObjectMapper mapper) {
+    return parse(contentType, body, mapper, true);
+  }
+
+  private static MultipartFormData parse(
+      String contentType, byte[] body, ObjectMapper mapper, boolean textOnly) {
     String boundary = boundary(contentType);
     if (boundary == null || boundary.isBlank()) {
       throw new ApiException(400, "Failed to read request body.", ApiErrors.requiredField("body"));
@@ -48,7 +57,7 @@ final class MultipartFormData {
       if (partEnd >= 2 && body[partEnd - 2] == '\r' && body[partEnd - 1] == '\n') {
         partEnd -= 2;
       }
-      parsePart(Arrays.copyOfRange(body, partStart, partEnd), mapper, fields, files);
+      parsePart(Arrays.copyOfRange(body, partStart, partEnd), mapper, fields, files, textOnly);
       position = next;
     }
     return new MultipartFormData(fields, files);
@@ -63,7 +72,8 @@ final class MultipartFormData {
   }
 
   private static void parsePart(
-      byte[] part, ObjectMapper mapper, ObjectNode fields, Map<String, List<UploadedFile>> files) {
+      byte[] part, ObjectMapper mapper, ObjectNode fields, Map<String, List<UploadedFile>> files,
+      boolean textOnly) {
     int headerEnd = indexOf(part, "\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1), 0);
     if (headerEnd < 0) {
       return;
@@ -78,6 +88,9 @@ final class MultipartFormData {
     }
     String filename = parameter(disposition, "filename");
     if (filename != null && !filename.isBlank()) {
+      if (textOnly) {
+        return;
+      }
       files
           .computeIfAbsent(name, ignored -> new ArrayList<>())
           .add(new UploadedFile(name, filename, headers.get("content-type"), content));
@@ -85,6 +98,12 @@ final class MultipartFormData {
     }
 
     String value = new String(content, StandardCharsets.UTF_8);
+    if (textOnly) {
+      if (!fields.has(name)) {
+        fields.put(name, value);
+      }
+      return;
+    }
     JsonNode parsed = parseFieldValue(value, mapper);
     fields.set(name, parsed);
   }

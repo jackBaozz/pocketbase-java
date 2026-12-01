@@ -17,7 +17,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -72,16 +71,16 @@ class RealtimeHubTest {
 
         pauseWrites.set(true);
         var send =
-            workers.submit(() -> hub.sendOAuth2Redirect(clientId, "127.0.0.1", Map.of("code", "local-test-value")));
+            workers.submit(() -> hub.oauth2Redirect(clientId, "127.0.0.1", "local-test-value", "", ""));
         try {
           assertTrue(writeBlocked.await(5, TimeUnit.SECONDS));
           workers.submit(() -> hub.subscribe(clientId, List.of("records/*"), null)).get(4, TimeUnit.SECONDS);
           assertFalse(send.isDone(), "Subscription updates must finish before the stream unblocks");
-          assertFalse(hub.sendOAuth2Redirect(clientId, "127.0.0.1", Map.of()));
+          assertFalse(hub.oauth2Redirect(clientId, "127.0.0.1", "another-code", "", "").success());
         } finally {
           releaseWrite.countDown();
         }
-        assertTrue(send.get(5, TimeUnit.SECONDS));
+        assertTrue(send.get(5, TimeUnit.SECONDS).success());
       }
     } finally {
       releaseWrite.countDown();

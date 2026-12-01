@@ -20,10 +20,9 @@
   - **Admin UI 深度对齐**：实现了 Hash 路由、集合 Schema 编辑器、关系属性选择器、高级记录检索与 System Settings 设置面板。
   - **GraalVM 原生编译验证**：完成了 `sh/build-native.sh` 脚本在 Darwin 与 Linux 环境下的 Native Image 编译验证，所有 JDBC、jOOQ 以及 Jackson 反射配置均已注册完成。
 
-## 🎨 PocketBase v0.40.0 对齐与 Admin UI 规范 (2026-08-24)
+## 🎨 PocketBase 兼容与 Admin UI 规范
 
-- **当前增量基线（2026-11-20）**：PocketBase **v0.42.3**，Java 项目版本 **v0.6.2**。v0.42.1 至 v0.42.3 的固定版本差异、OAuth2 回调、跨 IP 实时订阅、审查修复与日志维护验收见 `docs/RPD-PocketBase-v0.42.3-Compatibility-Development-Plan.md`。v0.42.0、v0.41.1、v0.41.0 与 v0.40.0 文档保留对应历史功能基线。
-- **基线文档**：`docs/PocketBase-v0.40.0-Upgrade-Development-Plan.md` 与 `docs/PocketBase-v0.39.11-to-v0.40.0-Difference-Analysis.md` 记录了本项目全面对标官方 PocketBase **v0.40.0** 的设计与实现。，记录本轮增量、Java 映射结论和剩余验收项。`docs/UI-Parity-Gap-Analysis-v0.39.9.md` 与 `docs/UI-Parity-Gap-Analysis-v0.39.10.md` 仅保留为历史分析，不应再作为当前版本判断依据。补充新 UI 功能前先查阅当前基线文档，避免重复实现已覆盖的范围。
+- **当前兼容目标**：官方 PocketBase **v0.43.0**，Java 项目 **v0.7.0**。上游变更、Java 适配边界及验收见 `docs/PocketBase-v0.43.0-Compatibility.md`，历史差异分析及升级计划见 `docs/README.md`。补充 UI 功能前先查阅当前文档，避免重复实现。
 - **已修复的关键语义**：API 规则的空字符串 `""`（所有人可访问）与 `null`（仅超管）是两种不同状态，必须在加载与提交时严格保持区分——不可用 `?? ""` 或 "空则转 null" 之类的写法抹平，那会静默破坏用户的集合权限配置。UI 上以锁定/解锁交互体现这一区分。
 - **字段控件的唯一实现**在 `ui/src/components/RecordFieldControl.tsx`；`App.tsx` 内曾存在一份从未被引用的同名副本，已删除，请勿再在 `App.tsx` 里重复定义组件。
 - **CSS 变量**必须使用 `ui/src/styles.css` 中实际定义的名称（如 `--surfaceColor`、`--surfaceTxtHintColor`、`--surfaceAlt1~4Color`），不要照搬官方 Svelte 版的变量名（`--baseColor`、`--txtHintColor` 等在本项目不存在，会静默失效）。
