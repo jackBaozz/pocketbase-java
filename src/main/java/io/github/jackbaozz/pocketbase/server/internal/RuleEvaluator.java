@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -321,6 +322,10 @@ public final class RuleEvaluator {
       return collection.contains(left)
           || collection.stream().anyMatch(item -> valuesEqual(left, item));
     }
+    Integer timestampOrder = compareTimestamps(left, right);
+    if (timestampOrder != null) {
+      return timestampOrder == 0;
+    }
     Double leftNumber = asNumber(left);
     Double rightNumber = asNumber(right);
     if (leftNumber != null && rightNumber != null) {
@@ -330,6 +335,10 @@ public final class RuleEvaluator {
   }
 
   private static int compareOrder(Object left, Object right) {
+    Integer timestampOrder = compareTimestamps(left, right);
+    if (timestampOrder != null) {
+      return timestampOrder;
+    }
     Double leftNumber = asNumber(left);
     Double rightNumber = asNumber(right);
     if (leftNumber != null && rightNumber != null) {
@@ -364,7 +373,38 @@ public final class RuleEvaluator {
   }
 
   private static Object normalizeScalar(Object value) {
-    return value == null ? "" : value;
+    return value instanceof Timestamp timestamp ? timestamp.raw() : value == null ? "" : value;
+  }
+
+  private static Integer compareTimestamps(Object left, Object right) {
+    if (!(left instanceof Timestamp) && !(right instanceof Timestamp)) {
+      return null;
+    }
+    Instant leftInstant = parseTimestamp(left);
+    Instant rightInstant = parseTimestamp(right);
+    return leftInstant == null || rightInstant == null ? null : leftInstant.compareTo(rightInstant);
+  }
+
+  static Instant parseTimestamp(Object value) {
+    if (value instanceof Timestamp timestamp) {
+      return timestamp.instant();
+    }
+    if (!(value instanceof String text) || text.length() < 20) {
+      return null;
+    }
+    try {
+      // The official API also emits UTC datetimes with a space separator.
+      return Instant.parse(text.charAt(10) == ' ' ? text.replace(' ', 'T') : text);
+    } catch (DateTimeParseException ignored) {
+      return null;
+    }
+  }
+
+  record Timestamp(String raw, Instant instant) {
+    @Override
+    public String toString() {
+      return raw;
+    }
   }
 
   private static Double asNumber(Object value) {

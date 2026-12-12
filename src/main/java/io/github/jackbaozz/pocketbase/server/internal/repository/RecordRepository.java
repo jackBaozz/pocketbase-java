@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
@@ -128,6 +129,32 @@ public class RecordRepository extends BaseRepository {
     } catch (DataAccessException e) {
       return List.of();
     }
+  }
+
+  public List<Map<String, Object>> getRecordsReferencing(
+      CollectionSchema collection, FieldSchema field, String id, int limit) {
+    Field<String> storedRelation = qfs(field.name);
+    Condition candidates = storedRelation.eq(id);
+    if (maxSelect(field) > 1) {
+      // The relation list is serialized as JSON text in all three SQL engines.
+      candidates = candidates.or(storedRelation.contains(mapper.valueToTree(id).toString()));
+    }
+    try (var records = database.dsl().select(recordSelectFields(collection))
+        .from(qt(tableName(collection)))
+        .where(candidates)
+        .fetchStream()) {
+      return records.map(row -> normalizeStoredRecord(collection, row.intoMap()))
+          // Confirm exact membership after decoding, independent of SQL collation.
+          .filter(record -> references(record.get(field.name), id))
+          .limit(limit)
+          .toList();
+    } catch (DataAccessException e) {
+      return List.of();
+    }
+  }
+
+  private static boolean references(Object value, String id) {
+    return id.equals(value) || value instanceof Collection<?> ids && ids.contains(id);
   }
 
   public Map<String, Object> normalizeStoredRecord(

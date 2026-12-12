@@ -3,8 +3,9 @@ package io.github.jackbaozz.pocketbase.server.internal.repository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.jackbaozz.pocketbase.server.internal.ApiException;
 import io.github.jackbaozz.pocketbase.server.internal.IdGenerator;
-import io.github.jackbaozz.pocketbase.server.internal.LogPersistenceSanitizer;
 import io.github.jackbaozz.pocketbase.server.internal.JooqDatabase;
+import io.github.jackbaozz.pocketbase.server.internal.LogPersistenceSanitizer;
+import io.github.jackbaozz.pocketbase.server.internal.LogQuerySupport;
 import io.github.jackbaozz.pocketbase.server.internal.RecordProcessor;
 import io.github.jackbaozz.pocketbase.server.internal.RequestPrincipal;
 import io.github.jackbaozz.pocketbase.server.internal.RuleEvaluator;
@@ -61,7 +62,7 @@ public class LogRepository extends BaseRepository {
         }
       }
 
-      SearchQuerySupport.sortMaps(items, search.sort(), "-created");
+      LogQuerySupport.sort(items, search.sort());
       int total = items.size();
       int from = search.fromIndex(total);
       int to = Math.min(total, from + search.perPage());
@@ -165,7 +166,9 @@ public class LogRepository extends BaseRepository {
     if (filter == null || filter.isBlank()) {
       return true;
     }
-    return RuleEvaluator.matches(filter, RuleEvaluator.context(log, null, Map.of(), "GET", null));
+    return RuleEvaluator.matches(
+        filter,
+        RuleEvaluator.context(LogQuerySupport.filterRecord(log, filter), null, Map.of(), "GET", null));
   }
 
   private String logHour(Object created) {

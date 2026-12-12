@@ -412,7 +412,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
         items.add(log);
       }
     }
-    SearchQuerySupport.sortMaps(items, search.sort(), "-created");
+    LogQuerySupport.sort(items, search.sort());
     int total = items.size();
     int from = search.fromIndex(total);
     int to = Math.min(total, from + search.perPage());
@@ -4758,7 +4758,8 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     if (filter == null || filter.isBlank()) {
       return true;
     }
-    return RuleEvaluator.matches(filter, ruleContext(log, null, Map.of(), "GET", null));
+    return RuleEvaluator.matches(
+        filter, ruleContext(LogQuerySupport.filterRecord(log, filter), null, Map.of(), "GET", null));
   }
 
   private String logHour(Object created) {

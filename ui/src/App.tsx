@@ -1403,7 +1403,13 @@ function AdminApp({ hash, setHash }: { hash: string; setHash: (hash: string) => 
       const cached = cache.pages.get(page);
       if (cached) return cached;
 
-      const qs = buildQuery({ page, perPage: 50, sort: "-created", filter });
+      // Freeze later pages at the newest log already shown. Do not constrain the
+      // initial page or stats, and never use the browser's clock as the cutoff.
+      const firstCreated = page > 1 ? cache.pages.get(1)?.items[0]?.created : undefined;
+      const pageFilter = firstCreated
+        ? combineLogFilters(filter, `created <= ${JSON.stringify(firstCreated)}`)
+        : filter;
+      const qs = buildQuery({ page, perPage: 50, sort: "-created,-id", filter: pageFilter });
       const data = await apiRequest<ListResponse<LogItem>>(`/api/logs?${qs}`, token, { signal });
       if (signal?.aborted) return null;
       if (logPageCacheRef.current === cache) cache.pages.set(page, data);
@@ -1720,9 +1726,9 @@ function AdminApp({ hash, setHash }: { hash: string; setHash: (hash: string) => 
       && generation === logsLoadGenerationRef.current
       && logPageCacheRef.current === cache;
 
-    const applyLoadedPages = () => {
+    const applyLoadedPages = (pagesToApply: number[]) => {
       if (!isCurrentLoad()) return;
-      const pages = requestedPages.map((page) => cache.pages.get(page));
+      const pages = pagesToApply.map((page) => cache.pages.get(page));
       if (pages.some((page) => !page)) return;
       const loadedPages = pages as ListResponse<LogItem>[];
       setLogPage(loadedPages.at(-1) ?? null);
@@ -1741,15 +1747,25 @@ function AdminApp({ hash, setHash }: { hash: string; setHash: (hash: string) => 
       setIsLogListLoading(missingPages.length > 0);
       setIsLogStatsLoading(needsStats);
 
-      const listTask = Promise.all(
-        missingPages.map((page) => fetchLogsPage(page, filter, scope, controller.signal))
-      )
-        .then(applyLoadedPages)
-        .catch((error) => {
-          if (!isCurrentLoad()) return;
-          setIsLogListLoading(false);
-          notify(errorMessage(error), "error");
-        });
+      const listTask = (async () => {
+        // A direct link can request several pages at once. Establish its first
+        // page before requesting any later pages so every request shares a cutoff.
+        if (missingPages.includes(1)) {
+          await fetchLogsPage(1, filter, scope, controller.signal);
+        }
+        if (!isCurrentLoad()) return;
+        if (!cache.pages.get(1)?.items.length) {
+          applyLoadedPages([1]);
+          return;
+        }
+        await Promise.all(missingPages.filter((page) => page > 1)
+          .map((page) => fetchLogsPage(page, filter, scope, controller.signal)));
+        applyLoadedPages(requestedPages);
+      })().catch((error) => {
+        if (!isCurrentLoad()) return;
+        setIsLogListLoading(false);
+        notify(errorMessage(error), "error");
+      });
       const statsTask = (needsStats
         ? fetchLogStats(filter, scope, controller.signal)
         : Promise.resolve(cache.stats))
@@ -7319,7 +7335,7 @@ function LogsView(props: LogsViewProps) {
           <ChevronRight size={16} />
         </button>
         <div className="logs-chart-main" style={{
-          "--logs-axis-width": `${logChartAxisWidth(yTicks.map(formatChartYLabel))}px`
+          "--logs-axis-width": `${logChartAxisWidth(yTicks.map(formatChartYLabel), maxStat)}px`
         } as CSSProperties}>
           <div className="logs-chart-plot">
             {visibleChartStats.length > 0 && (

@@ -697,6 +697,12 @@ public final class RelationalStorageEngine implements StorageEngine, RecordProce
   }
 
   @Override
+  public List<Map<String, Object>> getRecordsReferencing(
+      CollectionSchema collection, FieldSchema field, String id, int limit) {
+    return recordRepository.getRecordsReferencing(collection, field, id, limit);
+  }
+
+  @Override
   public Map<String, Object> findRecordByEmail(CollectionSchema collection, String email) {
     return recordRepository.findRecordByEmail(collection.name, email);
   }

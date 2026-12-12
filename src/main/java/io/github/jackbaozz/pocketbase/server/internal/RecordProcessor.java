@@ -7,9 +7,14 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class RecordProcessor {
   private static final int MAX_EXPAND_DEPTH = 6;
+  private static final int MAX_BACK_RELATION_RECORDS = 1000;
+  private static final Pattern LEGACY_BACK_RELATION = Pattern.compile("^(\\w+)\\((\\w+)\\)$");
 
   private RecordProcessor() {
   }
@@ -18,6 +23,14 @@ public final class RecordProcessor {
     CollectionSchema getCollection(String nameOrId);
 
     Map<String, Object> getRecord(CollectionSchema collection, String id);
+
+    default List<Map<String, Object>> getRecordsReferencing(
+        CollectionSchema collection, FieldSchema field, String id, int limit) {
+      return recordsForRule(collection.name).stream()
+          .filter(record -> RecordFieldResolverSupport.relationIds(record.get(field.name)).contains(id))
+          .limit(limit)
+          .toList();
+    }
 
     Map<String, Object> findRecordByEmail(CollectionSchema collection, String email);
 
@@ -101,7 +114,7 @@ public final class RecordProcessor {
     return out;
   }
 
-  private static void applyExpand(
+  private static boolean applyExpand(
       StoreContext ctx,
       CollectionSchema collection,
       Map<String, Object> source,
@@ -112,56 +125,41 @@ public final class RecordProcessor {
       boolean includeHidden,
       int depth) {
     if (paths.isEmpty() || depth >= MAX_EXPAND_DEPTH)
-      return;
+      return true;
 
     Map<String, List<List<String>>> grouped = new LinkedHashMap<>();
     for (List<String> path : paths) {
-      if (path.isEmpty())
-        continue;
-      List<String> tail = path.size() == 1 ? List.of() : path.subList(1, path.size());
-      grouped.computeIfAbsent(path.get(0), ignored -> new ArrayList<>()).add(tail);
+      List<List<String>> nested = grouped.computeIfAbsent(path.get(0), ignored -> new ArrayList<>());
+      if (path.size() > 1) {
+        nested.add(path.subList(1, path.size()));
+      }
     }
 
+    boolean superuser = principal != null && principal.superuser();
+    boolean applied = false;
     Map<String, Object> expanded = new LinkedHashMap<>();
     RuleRequestContext expandRequest = request.withContext(RuleRequestContext.EXPAND);
     for (Map.Entry<String, List<List<String>>> entry : grouped.entrySet()) {
-      FieldSchema field = relationField(collection, entry.getKey());
-      if (field == null)
+      ExpandRelation relation = expandRelation(ctx, collection, entry.getKey());
+      // Hidden links must not be followed, even if both records are otherwise visible.
+      // For a back relation, the visibility is that of its original source field.
+      if (relation == null
+          || (!superuser && (relation.field().hidden || relation.target().viewRule == null))) {
         continue;
-
-      List<String> targetIds = new ArrayList<>();
-      if (field.collectionId != null && !field.collectionId.isBlank()) {
-        targetIds.add(field.collectionId);
-      }
-      if (field.collectionIds != null) {
-        targetIds.addAll(field.collectionIds);
-      }
-      if (field.options != null && field.options.containsKey("collectionId")) {
-        targetIds.add(field.options.get("collectionId").asText());
       }
 
-      if (targetIds.isEmpty())
-        continue;
-
-      CollectionSchema target = null;
-      for (String tid : targetIds) {
-        target = ctx.getCollection(tid);
-        if (target != null)
-          break;
-      }
-      if (target == null)
-        continue;
-
-      Object rawValue = source.get(field.name);
+      CollectionSchema target = relation.target();
+      boolean includeRelatedHidden = includeHidden || superuser;
+      boolean hasViewableRecords = false;
       List<Map<String, Object>> related = new ArrayList<>();
-      for (String id : relationIds(rawValue)) {
-        Map<String, Object> relatedRecord = ctx.getRecord(target, id);
-        if (relatedRecord == null || !ctx.canView(target, relatedRecord, expandRequest, principal))
+      for (Map<String, Object> relatedRecord : relatedRecords(ctx, source, relation)) {
+        if (!ctx.canView(target, relatedRecord, expandRequest, principal))
           continue;
-        Map<String, Object> relatedOutput = publicRecord(target, relatedRecord, includeHidden);
+        hasViewableRecords = true;
+        Map<String, Object> relatedOutput = publicRecord(target, relatedRecord, includeRelatedHidden);
         applyAuthVisibility(
-            ctx, target, relatedRecord, relatedOutput, expandRequest, principal, includeHidden);
-        applyExpand(
+            ctx, target, relatedRecord, relatedOutput, expandRequest, principal, includeRelatedHidden);
+        if (applyExpand(
             ctx,
             target,
             relatedRecord,
@@ -169,24 +167,59 @@ public final class RecordProcessor {
             entry.getValue(),
             expandRequest,
             principal,
-            includeHidden,
-            depth + 1);
-        related.add(relatedOutput);
+            includeRelatedHidden,
+            depth + 1)) {
+          related.add(relatedOutput);
+        }
       }
 
+      // A denied nested path doesn't add its parent on its own. Other valid paths still expand.
+      applied |= !hasViewableRecords || !related.isEmpty();
       if (!related.isEmpty()) {
-        int maxSelect =
-            field.options != null && field.options.containsKey("maxSelect")
-                ? field.options.get("maxSelect").asInt(1)
-                : 1;
-        expanded.put(entry.getKey(), maxSelect == 1 ? related.get(0) : related);
+        expanded.put(entry.getKey(), relation.multiple() ? related : related.get(0));
       }
     }
 
-    if (!expanded.isEmpty()) {
+    if (applied) {
       output.put("expand", expanded);
     }
+    return applied;
   }
+
+  private static ExpandRelation expandRelation(
+      StoreContext ctx, CollectionSchema collection, String name) {
+    Matcher legacy = LEGACY_BACK_RELATION.matcher(name);
+    var back = legacy.matches()
+        ? RecordFieldResolverSupport.backRelation(ctx::getCollection, collection, legacy.group(1), legacy.group(2))
+        : RecordFieldResolverSupport.backRelation(ctx, collection, name);
+    if (back != null) {
+      boolean single = back.collection().indexes != null && back.collection().indexes.stream()
+          .anyMatch(index -> CollectionIndexSupport.isSingleColumnUnique(index, back.field().name));
+      return new ExpandRelation(back.collection(), back.field(), true, !single);
+    }
+
+    FieldSchema field = relationField(collection, name);
+    CollectionSchema target = field == null ? null : RecordFieldResolverSupport.relationCollection(ctx, field);
+    return target == null ? null
+        : new ExpandRelation(target, field, false, RecordFieldResolverSupport.isMultiple(field));
+  }
+
+  private static List<Map<String, Object>> relatedRecords(
+      StoreContext ctx, Map<String, Object> source, ExpandRelation relation) {
+    if (relation.reverse()) {
+      return source.get("id") instanceof String id && !id.isEmpty()
+          ? ctx.getRecordsReferencing(relation.target(), relation.field(), id, MAX_BACK_RELATION_RECORDS)
+          : List.of();
+    }
+    return RecordFieldResolverSupport.relationIds(source.get(relation.field().name)).stream()
+        .distinct()
+        .map(id -> ctx.getRecord(relation.target(), id))
+        .filter(Objects::nonNull)
+        .toList();
+  }
+
+  private record ExpandRelation(
+      CollectionSchema target, FieldSchema field, boolean reverse, boolean multiple) {}
 
   private static void applyAuthVisibility(
       StoreContext ctx,
@@ -232,20 +265,11 @@ public final class RecordProcessor {
     return null;
   }
 
-  private static List<String> relationIds(Object value) {
-    if (value instanceof String str)
-      return List.of(str);
-    if (value instanceof List<?> list) {
-      return list.stream().map(Object::toString).toList();
-    }
-    return List.of();
-  }
-
   private static List<List<String>> expandPaths(String expandParam) {
     if (expandParam == null || expandParam.isBlank())
       return List.of();
     return Arrays.stream(expandParam.split(","))
-        .map(String::trim)
+        .map(path -> path.trim().replace(" ", "").replaceAll("^\\.+|\\.+$", ""))
         .filter(s -> !s.isEmpty())
         .map(s -> Arrays.asList(s.split("\\.")))
         .toList();

@@ -22,7 +22,7 @@
 
 ## 🎨 PocketBase 兼容与 Admin UI 规范
 
-- **当前兼容目标**：官方 PocketBase **v0.43.0**，Java 项目 **v0.7.0**。上游变更、Java 适配边界及验收见 `docs/PocketBase-v0.43.0-Compatibility.md`，历史差异分析及升级计划见 `docs/README.md`。补充 UI 功能前先查阅当前文档，避免重复实现。
+- **当前兼容目标**：官方 PocketBase **v0.43.1**，Java 项目 **v0.7.1**。上游变更、Java 适配边界及验收见 `docs/PocketBase-v0.43.1-Compatibility.md`，历史差异分析及升级计划见 `docs/README.md`。补充 UI 功能前先查阅当前文档，避免重复实现。
 - **已修复的关键语义**：API 规则的空字符串 `""`（所有人可访问）与 `null`（仅超管）是两种不同状态，必须在加载与提交时严格保持区分——不可用 `?? ""` 或 "空则转 null" 之类的写法抹平，那会静默破坏用户的集合权限配置。UI 上以锁定/解锁交互体现这一区分。
 - **字段控件的唯一实现**在 `ui/src/components/RecordFieldControl.tsx`；`App.tsx` 内曾存在一份从未被引用的同名副本，已删除，请勿再在 `App.tsx` 里重复定义组件。
 - **CSS 变量**必须使用 `ui/src/styles.css` 中实际定义的名称（如 `--surfaceColor`、`--surfaceTxtHintColor`、`--surfaceAlt1~4Color`），不要照搬官方 Svelte 版的变量名（`--baseColor`、`--txtHintColor` 等在本项目不存在，会静默失效）。

@@ -1,6 +1,7 @@
 package io.github.jackbaozz.pocketbase.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.microsoft.playwright.Browser;
@@ -10,6 +11,8 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.WaitForSelectorState;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -357,7 +360,7 @@ public class AdminUiPlaywrightTest {
     assertEquals("noopener noreferrer", docsLink.getAttribute("rel"));
     var versionLink = page.locator(".page-footer a.footer-link[title='PocketBase Java GitHub']");
     assertEquals("https://github.com/jackBaozz/pocketbase-java", versionLink.getAttribute("href"));
-    assertEquals("PocketBase v0.7.0", versionLink.textContent().trim());
+    assertEquals("PocketBase v0.7.1", versionLink.textContent().trim());
     assertEquals(0, page.locator("a[href^='javascript:']").count());
   }
 
@@ -754,6 +757,45 @@ public class AdminUiPlaywrightTest {
     page.waitForSelector(".drawer-panel[aria-label='Edit ui_ordered_oauth']");
     page.click(".collection-modal-tabs button:has-text('Options')");
     assertEquals("github", page.locator(".oauth-provider-order li").first().getAttribute("data-provider"));
+  }
+
+  @Test
+  void testLoadOlderLogsKeepsTheFirstPageWhileNewLogsArrive() {
+    bootstrapAndLogin("log-pagination@example.test");
+    for (int i = 1; i <= 55; i++) {
+      writePaginationLog(i);
+    }
+    String filter = URLEncoder.encode("message ~ '/fixture/log-page/'", StandardCharsets.UTF_8);
+    page.navigate(baseUrl + "/_/#/logs?filter=" + filter);
+    waitForLogRows(50);
+    var messages = page.locator(".logs-table .log-message-text");
+    List<String> firstPage = messages.allTextContents();
+    assertEquals("GET /fixture/log-page/55", firstPage.get(0));
+
+    for (int i = 56; i <= 60; i++) {
+      writePaginationLog(i);
+    }
+    page.locator(".logs-page .load-more-row button").click();
+    waitForLogRows(55);
+    List<String> expanded = messages.allTextContents();
+    assertEquals(firstPage, expanded.subList(0, 50));
+    assertEquals(55L, expanded.stream().distinct().count());
+    assertFalse(expanded.contains("GET /fixture/log-page/60"));
+
+    // Visiting the page=2 hash directly starts a new snapshot, including new logs.
+    page.reload();
+    waitForLogRows(60);
+    assertEquals("GET /fixture/log-page/60", messages.first().textContent());
+    assertEquals("GET /fixture/log-page/1", messages.last().textContent());
+  }
+
+  private void writePaginationLog(int number) {
+    server.store().recordActivityLog(
+        "GET", "/fixture/log-page/" + number, 200, 1, null, Map.of(), "127.0.0.1");
+  }
+
+  private void waitForLogRows(int count) {
+    page.waitForFunction("count => document.querySelectorAll('.logs-table tr.log-row').length === count", count);
   }
 
   @Test

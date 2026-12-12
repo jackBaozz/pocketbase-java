@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- 对齐官方 PocketBase v0.43.1：仅超管能展开隐藏关系，正向、反向及嵌套展开均检查原关系字段权限，公开关系仍须通过目标记录的查看规则。
+- Admin UI 加载更早的日志时沿用第一页最新日志的时间边界，避免新日志插入后出现分页重叠；更新日志图表纵轴宽度并重新构建嵌入资源。
+- 同步 Maven、Admin UI、Java SDK User-Agent 和文档版本。适配范围见 [v0.43.1 兼容报告](docs/PocketBase-v0.43.1-Compatibility.md)。
+
 ## 0.7.0
 
 - 对齐官方 PocketBase v0.43.0 的 Java/React 适用增量。OAuth2 回调改为独立 HTML；IP 变更时使用 `POST /api/oauth2-redirect/confirm` 确认或取消，并一次性通过原 `@oauth2` 订阅回传结果。

@@ -464,22 +464,9 @@ public final class RecordFieldResolverSupport {
         context(store, collection, record, null, request, "GET", principal, true, false));
   }
 
-  private static BackRelation backRelation(
+  static BackRelation backRelation(
       RecordProcessor.StoreContext store, CollectionSchema current, String property) {
-    Matcher matcher = BACK_RELATION.matcher(property);
-    if (!matcher.matches()) {
-      return null;
-    }
-    CollectionSchema backCollection = store.getCollection(matcher.group(1));
-    FieldSchema backField = backCollection == null ? null : field(backCollection, matcher.group(2));
-    if (backField == null || !"relation".equalsIgnoreCase(backField.type)) {
-      return null;
-    }
-    CollectionSchema target = relationCollection(store, backField);
-    if (target == null || current == null || !Objects.equals(target.id, current.id)) {
-      return null;
-    }
-    return new BackRelation(backCollection, backField);
+    return backRelation(store::getCollection, current, property);
   }
 
   private static BackRelation backRelation(
@@ -490,8 +477,16 @@ public final class RecordFieldResolverSupport {
     if (!matcher.matches()) {
       return null;
     }
-    CollectionSchema backCollection = collectionLookup.apply(matcher.group(1));
-    FieldSchema backField = backCollection == null ? null : field(backCollection, matcher.group(2));
+    return backRelation(collectionLookup, current, matcher.group(1), matcher.group(2));
+  }
+
+  static BackRelation backRelation(
+      Function<String, CollectionSchema> collectionLookup,
+      CollectionSchema current,
+      String collectionName,
+      String fieldName) {
+    CollectionSchema backCollection = collectionLookup.apply(collectionName);
+    FieldSchema backField = backCollection == null ? null : field(backCollection, fieldName);
     if (backField == null || !"relation".equalsIgnoreCase(backField.type)) {
       return null;
     }
@@ -502,26 +497,9 @@ public final class RecordFieldResolverSupport {
     return new BackRelation(backCollection, backField);
   }
 
-  private static CollectionSchema relationCollection(
+  static CollectionSchema relationCollection(
       RecordProcessor.StoreContext store, FieldSchema field) {
-    LinkedHashSet<String> candidates = new LinkedHashSet<>();
-    if (field.collectionId != null && !field.collectionId.isBlank()) {
-      candidates.add(field.collectionId);
-    }
-    if (field.collectionIds != null) {
-      candidates.addAll(field.collectionIds);
-    }
-    JsonNode option = field.options == null ? null : field.options.get("collectionId");
-    if (option != null && !option.asText().isBlank()) {
-      candidates.add(option.asText());
-    }
-    for (String candidate : candidates) {
-      CollectionSchema collection = store.getCollection(candidate);
-      if (collection != null) {
-        return collection;
-      }
-    }
-    return null;
+    return relationCollection(store::getCollection, field);
   }
 
   private static CollectionSchema relationCollection(
@@ -561,7 +539,7 @@ public final class RecordFieldResolverSupport {
             .contains(field.type == null ? "" : field.type.toLowerCase(java.util.Locale.ROOT));
   }
 
-  private static boolean isMultiple(FieldSchema field) {
+  static boolean isMultiple(FieldSchema field) {
     if (field.maxSelect != null) {
       return field.maxSelect > 1;
     }
@@ -573,7 +551,7 @@ public final class RecordFieldResolverSupport {
     return isMultiple(field) || !field.unique;
   }
 
-  private static List<String> relationIds(Object value) {
+  static List<String> relationIds(Object value) {
     if (value instanceof Collection<?> collection) {
       return collection.stream()
           .map(RecordFieldResolverSupport::text)
@@ -635,7 +613,7 @@ public final class RecordFieldResolverSupport {
     return value == null ? "" : String.valueOf(value);
   }
 
-  private record BackRelation(CollectionSchema collection, FieldSchema field) {
+  record BackRelation(CollectionSchema collection, FieldSchema field) {
   }
 
   private record PathResult(boolean resolved, List<Object> values, boolean multiMatch) {
