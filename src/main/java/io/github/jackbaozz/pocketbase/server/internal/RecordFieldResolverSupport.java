@@ -79,6 +79,40 @@ public final class RecordFieldResolverSupport {
             identifier));
   }
 
+  public static boolean matchesRealtimeFilter(
+      RecordProcessor.StoreContext store,
+      CollectionSchema collection,
+      Map<String, Object> record,
+      RealtimeHub.Subscription subscription,
+      RequestPrincipal principal) {
+    String filter = subscription.filter();
+    if (filter == null || filter.isBlank()) {
+      return true;
+    }
+    try {
+      SearchQuerySupport.rejectSuperuserOnlyRuleFields(subscription.query(), principal);
+      SearchFieldValidationSupport.validateRecordFilter(store, collection, filter, principal);
+      boolean superuser = principal != null && principal.superuser();
+      RuleRequestContext request =
+          RuleRequestContext.of(
+              subscription.query(), subscription.headers(), RuleRequestContext.REALTIME);
+      return RuleEvaluator.matches(
+          filter,
+          context(
+              store,
+              collection,
+              record,
+              null,
+              request,
+              "GET",
+              principal,
+              superuser,
+              !superuser));
+    } catch (ApiException e) {
+      return false;
+    }
+  }
+
   public static Object resolveSortValue(
       RecordProcessor.StoreContext store,
       CollectionSchema collection,
@@ -384,6 +418,9 @@ public final class RecordFieldResolverSupport {
           multiMatch || backIsMultiple(back.field()));
     }
 
+    if (field != null && !allowHiddenFields && field.hidden) {
+      return PathResult.unresolved();
+    }
     if (field == null || !"relation".equalsIgnoreCase(field.type) || index == parts.length - 1) {
       List<Object> values = new ArrayList<>();
       String remainder = String.join(".", java.util.Arrays.copyOfRange(parts, index, parts.length));
@@ -391,9 +428,6 @@ public final class RecordFieldResolverSupport {
         values.add(readPath(current, remainder));
       }
       return new PathResult(true, values, multiMatch);
-    }
-    if (!allowHiddenFields && field.hidden) {
-      return PathResult.unresolved();
     }
     if (relationDepth >= MAX_RELATION_DEPTH) {
       return PathResult.unresolved();

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.2
+
+- 对齐官方 PocketBase v0.43.2 至 v0.43.3：在文件写入、删除、回滚与读取前统一校验新建记录 ID（支持字段规则、默认长度上限、非法/保留字符及大小写不敏感唯一性），阻止跨记录删除及符号链接/路径越界；创建记录时支持同一请求内写入多个文件字段（v0.43.3 回归修复），并在写入失败或批处理回滚时清理已写入文件与空记录目录。
+- 修复 `/api/batch` 四段式 `PUT /api/collections/{collection}/records` 按 `body.id` 执行 upsert 且不修改调用方请求体。
+- `__pbDBOptimize__` 默认 cron 由 `0 0 * * *` 调整为 `0 */12 * * *`，SQLite 优化改用 `PRAGMA optimize=0x1fffe` 以检查全部表的统计信息。
+- 允许超管的实时订阅过滤引用隐藏字段与隐藏关系；非超管继续拒绝隐藏字段、`@request.*`/`@collection.*`、未知字段及非法表达式（按官方语义静默不投递事件）。
+- 更新 `sh/bump-version.sh` 支持动态 `PocketBase v{version}` 页脚，同步 Maven、Admin UI、Java SDK User-Agent 和文档版本至 v0.7.2。适配范围见 [v0.43.3 兼容报告](docs/PocketBase-v0.43.3-Compatibility.md)。
+
 ## 0.7.1
 
 - 对齐官方 PocketBase v0.43.1：仅超管能展开隐藏关系，正向、反向及嵌套展开均检查原关系字段权限，公开关系仍须通过目标记录的查看规则。

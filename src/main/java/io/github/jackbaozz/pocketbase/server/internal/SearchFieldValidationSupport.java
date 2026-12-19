@@ -42,9 +42,8 @@ public final class SearchFieldValidationSupport {
       CollectionSchema collection,
       SearchQuerySupport.Parameters search,
       RequestPrincipal principal) {
+    validateRecordFilter(store, collection, search.filter(), principal);
     boolean allowHidden = principal != null && principal.superuser();
-    validateFilter(
-        search.filter(), field -> validRecordField(store, collection, field, allowHidden));
     for (SearchQuerySupport.SortTerm term : search.sort()) {
       if (!term.random()
           && !term.rowId()
@@ -52,6 +51,18 @@ public final class SearchFieldValidationSupport {
         throw invalidSearchParameters();
       }
     }
+  }
+
+  public static void validateRecordFilter(
+      RecordProcessor.StoreContext store,
+      CollectionSchema collection,
+      String filter,
+      RequestPrincipal principal) {
+    if (filter != null && filter.length() > SearchQuerySupport.MAX_FILTER_LENGTH) {
+      throw invalidSearchParameters();
+    }
+    boolean allowHidden = principal != null && principal.superuser();
+    validateFilter(filter, field -> validRecordField(store, collection, field, allowHidden));
   }
 
   private static void validateFilter(

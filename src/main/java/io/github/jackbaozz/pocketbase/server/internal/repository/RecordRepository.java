@@ -16,6 +16,7 @@ import io.github.jackbaozz.pocketbase.server.internal.IdGenerator;
 import io.github.jackbaozz.pocketbase.server.internal.JooqDatabase;
 import io.github.jackbaozz.pocketbase.server.internal.RealtimeHub;
 import io.github.jackbaozz.pocketbase.server.internal.RecordFieldResolverSupport;
+import io.github.jackbaozz.pocketbase.server.internal.RecordFileSafetySupport;
 import io.github.jackbaozz.pocketbase.server.internal.RecordInputProtection;
 import io.github.jackbaozz.pocketbase.server.internal.RecordProcessor;
 import io.github.jackbaozz.pocketbase.server.internal.RequestPrincipal;
@@ -311,6 +312,13 @@ public class RecordRepository extends BaseRepository {
         recordValues.put(field.name, normalized);
       }
     }
+    String id =
+        RecordFileSafetySupport.resolveAndValidateNewRecordId(
+            mapper,
+            colSchema,
+            body,
+            candidateId -> recordExistsCaseInsensitive(colSchema, candidateId),
+            errors);
     if (!errors.isEmpty()) {
       throw new ApiException(400, "Failed to create record.", errors);
     }
@@ -332,7 +340,6 @@ public class RecordRepository extends BaseRepository {
       recordValues.putIfAbsent("tokenKey", IdGenerator.secret());
     }
 
-    String id = body.has("id") ? body.get("id").asText() : IdGenerator.id();
     String now = Instant.now().toString();
     Map<String, Object> candidate = new LinkedHashMap<>(recordValues);
     candidate.put("id", id);
@@ -371,20 +378,32 @@ public class RecordRepository extends BaseRepository {
       }
     }
 
-    try {
-      List<Field<Object>> insertFields = fields.stream().map(this::qf).toList();
-      database
-          .dsl()
-          .insertInto(qt(tableName(colSchema)))
-          .columns(insertFields)
-          .values(values)
-          .execute();
-    } catch (DataAccessException e) {
-      handleSqlConstraintException(e, "Failed to create record.");
-      SecuritySupport.logInternalFailure("create record", e);
-      throw new ApiException(400, "Failed to create record.");
+    Runnable writeInsert =
+        () -> {
+          try {
+            List<Field<Object>> insertFields = fields.stream().map(this::qf).toList();
+            database
+                .dsl()
+                .insertInto(qt(tableName(colSchema)))
+                .columns(insertFields)
+                .values(values)
+                .execute();
+          } catch (DataAccessException e) {
+            handleSqlConstraintException(e, "Failed to create record.");
+            SecuritySupport.logInternalFailure("create record", e);
+            throw new ApiException(400, "Failed to create record.");
+          }
+        };
+    if (!fileChanges.isEmpty()) {
+      database.transactional(
+          () -> {
+            writeInsert.run();
+            writeFileChanges(colSchema, id, fileChanges, true);
+            return null;
+          });
+    } else {
+      writeInsert.run();
     }
-    writeFileChanges(colSchema, Map.of("id", id), fileChanges);
     publishRealtime(colSchema, "create", getRawRecord(colSchema, id));
 
     Map<String, Object> created = getRawRecord(colSchema, id);
@@ -515,26 +534,38 @@ public class RecordRepository extends BaseRepository {
     fields.add("updated");
     values.add(now);
 
-    try {
-      Map<Field<Object>, Object> updates = new LinkedHashMap<>();
-      for (int i = 0; i < fields.size(); i++) {
-        updates.put(qf(fields.get(i)), values.get(i));
-      }
-      database
-          .dsl()
-          .update(qt(tableName(colSchema)))
-          .set(updates)
-          .where(qfs("id").eq(id))
-          .execute();
-    } catch (DataAccessException e) {
-      handleSqlConstraintException(e, "Failed to update record.");
-      SecuritySupport.logInternalFailure("update record", e);
-      throw new ApiException(400, "Failed to update record.");
+    Runnable writeUpdate =
+        () -> {
+          try {
+            Map<Field<Object>, Object> updates = new LinkedHashMap<>();
+            for (int i = 0; i < fields.size(); i++) {
+              updates.put(qf(fields.get(i)), values.get(i));
+            }
+            database
+                .dsl()
+                .update(qt(tableName(colSchema)))
+                .set(updates)
+                .where(qfs("id").eq(id))
+                .execute();
+          } catch (DataAccessException e) {
+            handleSqlConstraintException(e, "Failed to update record.");
+            SecuritySupport.logInternalFailure("update record", e);
+            throw new ApiException(400, "Failed to update record.");
+          }
+          if (passwordChanged || emailChanged) {
+            deleteAuthSecurityState(colSchema.id, id);
+          }
+        };
+    if (!fileChanges.isEmpty()) {
+      database.transactional(
+          () -> {
+            writeUpdate.run();
+            writeFileChanges(colSchema, id, fileChanges, false);
+            return null;
+          });
+    } else {
+      writeUpdate.run();
     }
-    if (passwordChanged || emailChanged) {
-      deleteAuthSecurityState(colSchema.id, id);
-    }
-    writeFileChanges(colSchema, Map.of("id", id), fileChanges);
     publishRealtime(colSchema, "update", getRawRecord(colSchema, id));
 
     Map<String, Object> updated = getRawRecord(colSchema, id);
@@ -572,6 +603,14 @@ public class RecordRepository extends BaseRepository {
           ApiErrors.invalidField("body", "Request body must be a JSON object."));
     }
     CollectionSchema collectionSchema = collectionRepository.getCollectionSchema(collection);
+    String recordId = id;
+    if (recordId == null || recordId.isBlank()) {
+      JsonNode bodyId = body.get("id");
+      recordId = bodyId == null || bodyId.isNull() ? "" : bodyId.asText("");
+    }
+    if (recordId.isBlank()) {
+      throw new ApiException(400, "Failed to create record.", ApiErrors.requiredField("id"));
+    }
     boolean exists = false;
     try {
       exists =
@@ -582,16 +621,15 @@ public class RecordRepository extends BaseRepository {
                       .dsl()
                       .selectOne()
                       .from(qt(tableName(collectionSchema)))
-                      .where(qfs("id").eq(id)));
+                      .where(qfs("id").eq(recordId)));
     } catch (Exception ignored) {
     }
     if (exists) {
-      return updateRecord(collection, id, body, files, request, principal);
+      return updateRecord(collection, recordId, body, files, request, principal);
     } else {
-      if (body != null && body.isObject()) {
-        ((com.fasterxml.jackson.databind.node.ObjectNode) body).put("id", id);
-      }
-      return createRecord(collection, body, files, request, principal);
+      ObjectNode upsertBody = body.deepCopy();
+      upsertBody.put("id", recordId);
+      return createRecord(collection, upsertBody, files, request, principal);
     }
   }
 
@@ -756,10 +794,17 @@ public class RecordRepository extends BaseRepository {
       }
       List<String> current = existing == null ? List.of() : fileList(existing.get(field.name));
       List<String> next = new ArrayList<>(current);
-      List<String> removeNames = requestedFileRemovals(field, body);
+      List<String> removeNames = existing == null ? List.of() : requestedFileRemovals(field, body);
       if (!removeNames.isEmpty()) {
-        next.removeIf(removeNames::contains);
-        removals.put(field.name, removeNames);
+        List<String> actualRemovals =
+            current.stream()
+                .filter(removeNames::contains)
+                .filter(RecordFileSafetySupport::isPlainFilename)
+                .toList();
+        next.removeIf(actualRemovals::contains);
+        if (!actualRemovals.isEmpty()) {
+          removals.put(field.name, actualRemovals);
+        }
       }
 
       List<UploadedFile> replaceUploads = filesFor(safeFiles, field.name);
@@ -774,6 +819,9 @@ public class RecordRepository extends BaseRepository {
       for (UploadedFile file : merge(replaceUploads, appendUploads)) {
         validateUploadedFile(field, file);
         String storedName = storedFilename(file.originalFilename());
+        while (writes.containsKey(storedName)) {
+          storedName = storedFilename(file.originalFilename());
+        }
         uploadedNames.add(storedName);
         writes.put(storedName, file);
       }
@@ -794,62 +842,77 @@ public class RecordRepository extends BaseRepository {
     return new FileChanges(fieldValues, writes, removals);
   }
 
+  private boolean recordExistsCaseInsensitive(CollectionSchema collection, String id) {
+    if (id == null || id.isBlank()) {
+      return false;
+    }
+    return database
+        .dsl()
+        .fetchExists(
+            database
+                .dsl()
+                .selectOne()
+                .from(qt(tableName(collection)))
+                .where(DSL.lower(qfs("id")).eq(id.toLowerCase(Locale.ROOT))));
+  }
+
   private void writeFileChanges(
-      CollectionSchema collection, Map<String, Object> record, FileChanges changes) {
+      CollectionSchema collection, String recordId, FileChanges changes, boolean isNewRecord) {
     if (changes.isEmpty()) {
       return;
     }
-    String recordId = String.valueOf(record.get("id"));
-    Path collectionDir = storageDir.resolve(collection.id).normalize();
-    Path recordDir = collectionDir.resolve(recordId).normalize();
+    Path recordDir = RecordFileSafetySupport.resolveRecordDir(storageDir, collection.id, recordId);
     List<Path> written = new ArrayList<>();
     try {
-      if (!collectionDir.startsWith(storageDir)
-          || Files.isSymbolicLink(storageDir)
-          || Files.isSymbolicLink(collectionDir)) {
-        throw new ApiException(
-            400,
-            "Invalid upload filename.",
-            ApiErrors.invalidField("file", "Invalid upload filename."));
-      }
       FilePermissionSupport.secureDirectory(storageDir);
-      FilePermissionSupport.secureDirectory(collectionDir);
+      FilePermissionSupport.secureDirectory(recordDir.getParent());
       FilePermissionSupport.secureDirectory(recordDir);
       for (Map.Entry<String, UploadedFile> entry : changes.writes().entrySet()) {
-        Path target = recordDir.resolve(entry.getKey()).normalize();
-        if (!target.startsWith(recordDir)) {
-          throw new ApiException(
-              400,
-              "Invalid upload filename.",
-              ApiErrors.invalidField("file", "Invalid upload filename."));
-        }
+        Path target = RecordFileSafetySupport.resolveFileInRecordDir(recordDir, entry.getKey());
         Files.write(target, entry.getValue().bytes(), StandardOpenOption.CREATE_NEW);
         FilePermissionSupport.secureFile(target);
         written.add(target);
       }
-      if (!written.isEmpty()) {
+      if (!written.isEmpty() || isNewRecord) {
         database.onRollback(
-            () -> written.forEach(
-                path -> {
-                  try {
-                    Files.deleteIfExists(path);
-                  } catch (IOException e) {
-                    throw new IllegalStateException(
-                        "failed to rollback uploaded file " + path, e);
-                  }
-                }));
+            () -> {
+              for (Path path : written) {
+                try {
+                  Files.deleteIfExists(path);
+                } catch (IOException e) {
+                  throw new IllegalStateException("failed to rollback uploaded file " + path, e);
+                }
+              }
+              if (isNewRecord) {
+                RecordFileSafetySupport.cleanupEmptyNewRecordDir(
+                    storageDir,
+                    collection.id,
+                    recordId,
+                    candidateId -> recordExistsCaseInsensitive(collection, candidateId));
+              }
+            });
       }
       for (List<String> names : changes.removals().values()) {
         for (String name : names) {
-          Files.deleteIfExists(recordDir.resolve(name).normalize());
+          RecordFileSafetySupport.deleteRemovedFileAndThumbs(recordDir, name);
         }
       }
-    } catch (IOException e) {
+    } catch (IOException | RuntimeException e) {
       for (Path path : written) {
         try {
           Files.deleteIfExists(path);
         } catch (IOException ignored) {
         }
+      }
+      if (isNewRecord) {
+        RecordFileSafetySupport.cleanupEmptyNewRecordDir(
+            storageDir,
+            collection.id,
+            recordId,
+            candidateId -> recordExistsCaseInsensitive(collection, candidateId));
+      }
+      if (e instanceof ApiException apiException) {
+        throw apiException;
       }
       throw new IllegalStateException("failed to write uploaded files", e);
     }
@@ -1317,21 +1380,8 @@ public class RecordRepository extends BaseRepository {
     if (!allowed) {
       return false;
     }
-    String filter = subscription.filter();
-    return filter == null
-        || filter.isBlank()
-        || RuleEvaluator.matches(
-            filter,
-            RecordFieldResolverSupport.context(
-                storeContext,
-                collection,
-                record,
-                null,
-                request,
-                "GET",
-                principal,
-                principal != null && principal.superuser(),
-                principal == null || !principal.superuser()));
+    return RecordFieldResolverSupport.matchesRealtimeFilter(
+        storeContext, collection, record, subscription, principal);
   }
 
   private record FileChanges(

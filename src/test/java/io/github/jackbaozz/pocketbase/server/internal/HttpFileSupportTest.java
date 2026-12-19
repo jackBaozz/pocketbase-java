@@ -56,7 +56,8 @@ public class HttpFileSupportTest {
     assertEquals("same-origin", notFoundRes.headers().firstValue("Cross-Origin-Opener-Policy").orElse(null));
 
     // 3. OPTIONS response (204)
-    HttpRequest optionsReq = HttpRequest.newBuilder().uri(URI.create(baseUrl + "/api/health")).method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+    HttpRequest optionsReq = HttpRequest.newBuilder().uri(URI.create(baseUrl + "/api/health"))
+        .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
     HttpResponse<String> optionsRes = httpClient.send(optionsReq, HttpResponse.BodyHandlers.ofString());
     assertEquals("same-origin", optionsRes.headers().firstValue("Cross-Origin-Opener-Policy").orElse(null));
 

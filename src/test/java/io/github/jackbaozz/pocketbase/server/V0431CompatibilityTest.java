@@ -23,7 +23,8 @@ class V0431CompatibilityTest {
   private static final String PASSWORD = "Fixture_password_741";
   private static final String READER = "reader@example.test";
 
-  @TempDir Path dataDir;
+  @TempDir
+  Path dataDir;
   private LocalPocketBase server;
   private final HttpClient client = HttpClient.newHttpClient();
   private final ObjectMapper mapper = new ObjectMapper();

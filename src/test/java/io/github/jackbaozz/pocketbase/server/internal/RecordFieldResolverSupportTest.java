@@ -1,7 +1,11 @@
 package io.github.jackbaozz.pocketbase.server.internal;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.github.jackbaozz.pocketbase.server.model.CollectionSchema;
 import io.github.jackbaozz.pocketbase.server.model.FieldSchema;
@@ -88,6 +92,77 @@ class RecordFieldResolverSupportTest {
     assertTrue(RuleEvaluator.matches("posts_via_author.title ?= 'Resolver'", authorContext));
     assertFalse(RecordFieldResolverSupport.validPath(store, posts, "author.secret", false));
     assertTrue(RecordFieldResolverSupport.validPath(store, posts, "author.secret", true));
+
+    assertNull(
+        RecordFieldResolverSupport.resolveSortValue(
+            store, users, ada, "secret", Map.of(), null, false, false));
+    assertEquals(
+        "hidden",
+        RecordFieldResolverSupport.resolveSortValue(
+            store, users, ada, "secret", Map.of(), null, true, false));
+
+    ObjectMapper mapper = new ObjectMapper();
+    RequestPrincipal superuser =
+        RequestPrincipal.fromClaims(
+            Map.of(
+                "sub", "admin_1",
+                "collectionId", "pbc_superusers",
+                "collectionName", "_superusers",
+                "superuser", true));
+    CollectionSchema hiddenPosts =
+        collection(
+            "hidden_posts_id",
+            "hidden_posts",
+            field("title", "text", null, 1, false),
+            field("author", "relation", users.id, 1, true));
+    TestStore rtStore =
+        new TestStore(
+            List.of(teams, users, hiddenPosts, posts),
+            Map.of(
+                teams.id, List.of(math),
+                users.id, List.of(ada, grace),
+                hiddenPosts.id, List.of(Map.of("id", "hp_1", "title", "Hidden", "author", "user_ada")),
+                posts.id, List.of(post)));
+    Map<String, Object> hiddenPost = Map.of("id", "hp_1", "title", "Hidden", "author", "user_ada");
+
+    RealtimeHub.Subscription directHidden =
+        RealtimeHub.Subscription.parse("users/*?filter=secret%3D%27hidden%27", mapper);
+    assertTrue(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, directHidden, superuser));
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, directHidden, principal));
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, directHidden, null));
+
+    RealtimeHub.Subscription forwardHidden =
+        RealtimeHub.Subscription.parse("hidden_posts/*?filter=author.name%3D%27Ada%27", mapper);
+    assertTrue(
+        RecordFieldResolverSupport.matchesRealtimeFilter(
+            rtStore, hiddenPosts, hiddenPost, forwardHidden, superuser));
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(
+            rtStore, hiddenPosts, hiddenPost, forwardHidden, principal));
+
+    RealtimeHub.Subscription backHidden =
+        RealtimeHub.Subscription.parse(
+            "users/*?filter=hidden_posts_via_author.title%20%3F%3D%20%27Hidden%27", mapper);
+    assertTrue(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, backHidden, superuser));
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, backHidden, principal));
+
+    RealtimeHub.Subscription requestField =
+        RealtimeHub.Subscription.parse(
+            "users/*?filter=%40request.auth.id%3D%27user_ada%27", mapper);
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, requestField, principal));
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, requestField, null));
+
+    RealtimeHub.Subscription malformed =
+        RealtimeHub.Subscription.parse("users/*?filter=secret%20%3D%3D%3D", mapper);
+    assertFalse(
+        RecordFieldResolverSupport.matchesRealtimeFilter(rtStore, users, ada, malformed, superuser));
   }
 
   @Test

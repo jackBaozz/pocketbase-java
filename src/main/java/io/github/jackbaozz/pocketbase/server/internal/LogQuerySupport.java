@@ -13,7 +13,8 @@ public final class LogQuerySupport {
   private static final DateTimeFormatter SORT_TIMESTAMP =
       new DateTimeFormatterBuilder().appendInstant(9).toFormatter();
 
-  private LogQuerySupport() {}
+  private LogQuerySupport() {
+  }
 
   public static Map<String, Object> filterRecord(Map<String, Object> log, String filter) {
     if (filter.contains("created") && log.get("created") instanceof String raw) {

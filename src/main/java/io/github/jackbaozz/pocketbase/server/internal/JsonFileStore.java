@@ -2145,9 +2145,32 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
             collection, collection.createRule, record, record, request, "POST", principal)) {
       throw new ApiException(400, "The record failed the collection create rule.");
     }
-    writeFileChanges(collection, record, fileChanges);
+    String recordId = String.valueOf(record.get("id"));
+    if (findRecordOrNullCaseInsensitive(collection, recordId) != null) {
+      throw new ApiException(
+          400,
+          "Failed to create record.",
+          ApiErrors.fieldError("id", "validation_not_unique", ApiErrors.MESSAGE_VALUE_MUST_BE_UNIQUE));
+    }
+    List<Path> written = writeFileChanges(collection, record, fileChanges, true);
     records(collection).add(record);
-    saveRecords(collection);
+    try {
+      saveRecords(collection);
+    } catch (RuntimeException e) {
+      records(collection).remove(record);
+      for (Path path : written) {
+        try {
+          Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+        }
+      }
+      RecordFileSafetySupport.cleanupEmptyNewRecordDir(
+          storageDir,
+          collection.id,
+          recordId,
+          candidateId -> findRecordOrNullCaseInsensitive(collection, candidateId) != null);
+      throw e;
+    }
     publishRealtime(collection, "create", record);
     return RecordProcessor.process(
         this, collection, record, isSuperuser(principal), request, principal);
@@ -2288,7 +2311,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       clearAuthSecurityState(collection.id, id);
     }
     existing.put("updated", now());
-    writeFileChanges(collection, existing, fileChanges);
+    writeFileChanges(collection, existing, fileChanges, false);
     saveRecords(collection);
     publishRealtime(collection, "update", existing);
     return RecordProcessor.process(
@@ -3138,13 +3161,14 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     if (fields.stream().allMatch(this::protectedFileField)) {
       requireProtectedFileAccess(collection, record, request, principal);
     }
-    Path collectionDir = storageDir.resolve(collection.id).normalize();
-    Path recordDir = collectionDir.resolve(recordId).normalize();
+    Path recordDir =
+        RecordFileSafetySupport.resolveRecordDirOrNull(storageDir, collection.id, recordId);
+    if (recordDir == null || !RecordFileSafetySupport.isPlainFilename(filename)) {
+      return null;
+    }
     Path file = recordDir.resolve(filename).normalize();
-    if (!file.startsWith(recordDir)
-        || Files.isSymbolicLink(storageDir)
-        || Files.isSymbolicLink(collectionDir)
-        || Files.isSymbolicLink(recordDir)
+    if (file.getParent() == null
+        || !file.getParent().equals(recordDir)
         || Files.isSymbolicLink(file)) {
       return null;
     }
@@ -4144,6 +4168,15 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       }
     }
 
+    String validatedNewId =
+        update
+            ? null
+            : RecordFileSafetySupport.resolveAndValidateNewRecordId(
+                mapper,
+                collection,
+                body,
+                candidateId -> findRecordOrNullCaseInsensitive(collection, candidateId) != null,
+                errors);
     enforceUnique(collection, values, update ? currentId : null, errors);
     if (!errors.isEmpty()) {
       throw new ApiException(
@@ -4152,7 +4185,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
 
     if (!update) {
       String timestamp = now();
-      values.put("id", body.hasNonNull("id") ? body.get("id").asText() : IdGenerator.id());
+      values.put("id", validatedNewId);
       values.put("collectionId", collection.id);
       values.put("collectionName", collection.name);
       values.put("created", timestamp);
@@ -4276,10 +4309,17 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       }
       List<String> current = existing == null ? List.of() : fileList(existing.get(field.name));
       List<String> next = new ArrayList<>(current);
-      List<String> removeNames = requestedFileRemovals(field, body);
+      List<String> removeNames = existing == null ? List.of() : requestedFileRemovals(field, body);
       if (!removeNames.isEmpty()) {
-        next.removeIf(removeNames::contains);
-        removals.put(field.name, removeNames);
+        List<String> actualRemovals =
+            current.stream()
+                .filter(removeNames::contains)
+                .filter(RecordFileSafetySupport::isPlainFilename)
+                .toList();
+        next.removeIf(actualRemovals::contains);
+        if (!actualRemovals.isEmpty()) {
+          removals.put(field.name, actualRemovals);
+        }
       }
 
       List<UploadedFile> replaceUploads = filesFor(safeFiles, field.name);
@@ -4293,6 +4333,9 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       for (UploadedFile file : merge(replaceUploads, appendUploads)) {
         validateUploadedFile(field, file);
         String storedName = storedFilename(file.originalFilename());
+        while (writes.containsKey(storedName)) {
+          storedName = storedFilename(file.originalFilename());
+        }
         uploadedNames.add(storedName);
         writes.put(storedName, file);
       }
@@ -4313,44 +4356,61 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     return new FileChanges(fieldValues, writes, removals);
   }
 
-  private void writeFileChanges(
-      CollectionSchema collection, Map<String, Object> record, FileChanges changes) {
+  private Map<String, Object> findRecordOrNullCaseInsensitive(
+      CollectionSchema collection, String id) {
+    if (id == null || id.isBlank()) {
+      return null;
+    }
+    return records(collection).stream()
+        .filter(item -> id.equalsIgnoreCase(String.valueOf(item.get("id"))))
+        .findFirst()
+        .orElse(null);
+  }
+
+  private List<Path> writeFileChanges(
+      CollectionSchema collection,
+      Map<String, Object> record,
+      FileChanges changes,
+      boolean isNewRecord) {
     if (changes.isEmpty()) {
-      return;
+      return List.of();
     }
     String recordId = String.valueOf(record.get("id"));
-    Path collectionDir = storageDir.resolve(collection.id).normalize();
-    Path recordDir = collectionDir.resolve(recordId).normalize();
+    Path recordDir = RecordFileSafetySupport.resolveRecordDir(storageDir, collection.id, recordId);
+    List<Path> written = new ArrayList<>();
     try {
-      if (!collectionDir.startsWith(storageDir.normalize())
-          || Files.isSymbolicLink(storageDir)
-          || Files.isSymbolicLink(collectionDir)
-          || Files.isSymbolicLink(recordDir)) {
-        throw new ApiException(
-            400,
-            "Invalid upload filename.",
-            ApiErrors.invalidField("file", "Invalid upload filename."));
-      }
       FilePermissionSupport.secureDirectory(storageDir);
-      FilePermissionSupport.secureDirectory(collectionDir);
+      FilePermissionSupport.secureDirectory(recordDir.getParent());
       FilePermissionSupport.secureDirectory(recordDir);
       for (Map.Entry<String, UploadedFile> entry : changes.writes().entrySet()) {
-        Path target = recordDir.resolve(entry.getKey()).normalize();
-        if (!target.startsWith(recordDir.normalize())) {
-          throw new ApiException(
-              400,
-              "Invalid upload filename.",
-              ApiErrors.invalidField("file", "Invalid upload filename."));
-        }
+        Path target = RecordFileSafetySupport.resolveFileInRecordDir(recordDir, entry.getKey());
         Files.write(target, entry.getValue().bytes(), StandardOpenOption.CREATE_NEW);
         FilePermissionSupport.secureFile(target);
+        written.add(target);
       }
       for (List<String> names : changes.removals().values()) {
         for (String name : names) {
-          Files.deleteIfExists(recordDir.resolve(name).normalize());
+          RecordFileSafetySupport.deleteRemovedFileAndThumbs(recordDir, name);
         }
       }
-    } catch (IOException e) {
+      return written;
+    } catch (IOException | RuntimeException e) {
+      for (Path path : written) {
+        try {
+          Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+        }
+      }
+      if (isNewRecord) {
+        RecordFileSafetySupport.cleanupEmptyNewRecordDir(
+            storageDir,
+            collection.id,
+            recordId,
+            candidateId -> findRecordOrNullCaseInsensitive(collection, candidateId) != null);
+      }
+      if (e instanceof ApiException apiException) {
+        throw apiException;
+      }
       throw new IllegalStateException("failed to write uploaded files", e);
     }
   }
@@ -4452,22 +4512,8 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       RealtimeHub.Subscription subscription,
       Map<String, Object> record,
       RequestPrincipal principal) {
-    String filter = subscription.filter();
-    return filter == null
-        || filter.isBlank()
-        || RuleEvaluator.matches(
-            filter,
-            RecordFieldResolverSupport.context(
-                this,
-                collection,
-                record,
-                null,
-                RuleRequestContext.of(
-                    subscription.query(), subscription.headers(), RuleRequestContext.REALTIME),
-                "GET",
-                principal,
-                isSuperuser(principal),
-                !isSuperuser(principal)));
+    return RecordFieldResolverSupport.matchesRealtimeFilter(
+        this, collection, record, subscription, principal);
   }
 
   private List<UploadedFile> filesFor(Map<String, List<UploadedFile>> files, String field) {
@@ -5252,7 +5298,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
   private List<CronJob> cronJobs() {
     List<CronJob> jobs = new ArrayList<>();
     jobs.add(new CronJob("__pbLogsCleanup__", "0 */6 * * *"));
-    jobs.add(new CronJob("__pbDBOptimize__", "0 0 * * *"));
+    jobs.add(new CronJob("__pbDBOptimize__", "0 */12 * * *"));
     jobs.add(new CronJob("__pbMFACleanup__", "0 * * * *"));
     jobs.add(new CronJob("__pbOTPCleanup__", "0 * * * *"));
     String backupCron = textSetting(settingsSection("backups").get("cron"));

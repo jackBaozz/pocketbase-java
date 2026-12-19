@@ -629,7 +629,7 @@ class PocketBaseClientTest {
         """
             [
               {"id":"__pbLogsCleanup__","expression":"0 */6 * * *"},
-              {"id":"__pbDBOptimize__","expression":"0 0 * * *"}
+              {"id":"__pbDBOptimize__","expression":"0 */12 * * *"}
             ]
             """);
   }

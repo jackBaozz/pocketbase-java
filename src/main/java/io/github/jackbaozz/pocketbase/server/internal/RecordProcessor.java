@@ -219,7 +219,8 @@ public final class RecordProcessor {
   }
 
   private record ExpandRelation(
-      CollectionSchema target, FieldSchema field, boolean reverse, boolean multiple) {}
+      CollectionSchema target, FieldSchema field, boolean reverse, boolean multiple) {
+  }
 
   private static void applyAuthVisibility(
       StoreContext ctx,

@@ -360,7 +360,7 @@ public class AdminUiPlaywrightTest {
     assertEquals("noopener noreferrer", docsLink.getAttribute("rel"));
     var versionLink = page.locator(".page-footer a.footer-link[title='PocketBase Java GitHub']");
     assertEquals("https://github.com/jackBaozz/pocketbase-java", versionLink.getAttribute("href"));
-    assertEquals("PocketBase v0.7.1", versionLink.textContent().trim());
+    assertEquals("PocketBase v0.7.2", versionLink.textContent().trim());
     assertEquals(0, page.locator("a[href^='javascript:']").count());
   }
 

@@ -1,8 +1,9 @@
 # PocketBase Java Docs
 
-Baseline tracked: PocketBase v0.43.1
+Baseline tracked: PocketBase v0.43.3
 
-The current Java-adapted compatibility baseline is PocketBase v0.43.1 (Java project v0.7.1).
+The current Java-adapted compatibility baseline is PocketBase v0.43.3 (Java project v0.7.2).
+The v0.43.3 compatibility report covers v0.43.2–v0.43.3 file operation hardening, multi-file-field creation, twice-daily `__pbDBOptimize__` with `PRAGMA optimize=0x1fffe`, and superuser realtime hidden-field filtering.
 The v0.43.1 compatibility report covers hidden relation expansion, stable log pagination, and log chart axis sizing.
 The v0.43.0 compatibility report covers cross-IP OAuth2 confirmation, standalone callback pages, Admin UI search history, and the Java mapping for upstream runtime changes.
 The v0.42.3 RPD covers the three patches after v0.42.0, including OAuth2 callback pages and warnings, realtime subscription IP handling, the SQLite cleanup threshold, and JS SDK 0.29.0 verification.
@@ -22,7 +23,8 @@ their version references describe the upstream release that was compared at that
 
 | 文档 | 说明 |
 |---|---|
-| [PocketBase-v0.43.1-Compatibility.md](PocketBase-v0.43.1-Compatibility.md) | **当前基线**：官方 v0.43.0 → v0.43.1 差异、隐藏关系展开权限、日志分页和图表布局。 |
+| [PocketBase-v0.43.3-Compatibility.md](PocketBase-v0.43.3-Compatibility.md) | **当前基线**：官方 v0.43.1 → v0.43.3 差异、文件与 ID 安全加固、多文件字段创建、数据库优化 cron 及超管实时隐藏字段过滤。 |
+| [PocketBase-v0.43.1-Compatibility.md](PocketBase-v0.43.1-Compatibility.md) | **历史基线**：官方 v0.43.0 → v0.43.1 差异、隐藏关系展开权限、日志分页和图表布局。 |
 | [PocketBase-v0.43.0-Compatibility.md](PocketBase-v0.43.0-Compatibility.md) | **历史基线**：官方 v0.42.3 → v0.43.0 差异、跨 IP OAuth2 确认、搜索历史和 Java 适配范围。 |
 | [RPD-PocketBase-v0.42.3-Compatibility-Development-Plan.md](RPD-PocketBase-v0.42.3-Compatibility-Development-Plan.md) | **历史基线 RPD**：官方 v0.42.0 → v0.42.3 固定版本差异、OAuth2 与实时订阅、日志阈值、WebM、审查修复和 v0.6.2 验收。 |
 | [RPD-PocketBase-v0.42.0-Compatibility-Development-Plan.md](RPD-PocketBase-v0.42.0-Compatibility-Development-Plan.md) | **历史基线 RPD**：官方 v0.41.1 → v0.42.0 固定版本差异、无效 token 401、JXL 原图预览、OAuth2 排序、日志计数/空间回收、任务跟踪和 v0.6.0 验收。 |

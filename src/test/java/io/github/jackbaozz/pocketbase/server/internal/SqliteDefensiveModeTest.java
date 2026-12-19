@@ -48,7 +48,8 @@ public class SqliteDefensiveModeTest {
         stmt.executeUpdate("UPDATE sqlite_master SET name = 'bar' WHERE name = 't'");
       });
       System.out.println("Update sqlite_master threw: " + ex.getMessage());
-      assertTrue(ex.getMessage().contains("may not be modified") || ex.getMessage().contains("not authorized") || ex.getMessage().contains("defensive"));
+      assertTrue(ex.getMessage().contains("may not be modified") || ex.getMessage().contains("not authorized")
+          || ex.getMessage().contains("defensive"));
     }
   }
 }

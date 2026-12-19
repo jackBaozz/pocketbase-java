@@ -5384,7 +5384,7 @@ class LocalPocketBaseServerTest {
 
     JsonNode crons = request("GET", "/api/crons", token, null);
     assertTrue(cronExists(crons, "__pbLogsCleanup__", "0 */6 * * *"));
-    assertTrue(cronExists(crons, "__pbDBOptimize__", "0 0 * * *"));
+    assertTrue(cronExists(crons, "__pbDBOptimize__", "0 */12 * * *"));
     assertTrue(cronExists(crons, "__pbMFACleanup__", "0 * * * *"));
     assertTrue(cronExists(crons, "__pbOTPCleanup__", "0 * * * *"));
     assertFalse(cronExists(crons, "__pbAutoBackup__", "* * * * *"));

@@ -286,7 +286,7 @@ public final class RelationalStorageEngine implements StorageEngine, RecordProce
   public List<Map<String, Object>> listCrons() {
     List<Map<String, Object>> jobs = new ArrayList<>();
     jobs.add(Map.of("id", "__pbLogsCleanup__", "expression", "0 */6 * * *"));
-    jobs.add(Map.of("id", "__pbDBOptimize__", "expression", "0 0 * * *"));
+    jobs.add(Map.of("id", "__pbDBOptimize__", "expression", "0 */12 * * *"));
     jobs.add(Map.of("id", "__pbMFACleanup__", "expression", "0 * * * *"));
     jobs.add(Map.of("id", "__pbOTPCleanup__", "expression", "0 * * * *"));
     String backupCron = backupCron();
@@ -336,7 +336,7 @@ public final class RelationalStorageEngine implements StorageEngine, RecordProce
     switch (database.engine()) {
       case SQLITE -> {
         database.dsl().fetch("PRAGMA wal_checkpoint(TRUNCATE)");
-        database.dsl().execute("PRAGMA optimize");
+        database.dsl().fetch("PRAGMA optimize=0x1fffe");
       }
       case MYSQL -> {
         for (org.jooq.Record table : database.dsl().fetch("SHOW TABLES")) {

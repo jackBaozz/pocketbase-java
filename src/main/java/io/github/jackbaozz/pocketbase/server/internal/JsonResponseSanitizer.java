@@ -11,7 +11,8 @@ import java.util.Map;
 /**
  * Replaces malformed UTF-16 surrogate code units in JSON values crossing the HTTP boundary.
  *
- * <p>Sanitizing before persistence keeps the JSONL and relational storage engines consistent;
+ * <p>
+ * Sanitizing before persistence keeps the JSONL and relational storage engines consistent;
  * sanitizing before output also protects legacy or externally supplied data.
  */
 final class JsonResponseSanitizer {

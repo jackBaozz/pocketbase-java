@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.jackbaozz.pocketbase.server.internal.ApiException;
 import io.github.jackbaozz.pocketbase.server.internal.JooqDatabase;
+import io.github.jackbaozz.pocketbase.server.internal.RecordFileSafetySupport;
 import io.github.jackbaozz.pocketbase.server.internal.RecordProcessor;
 import io.github.jackbaozz.pocketbase.server.internal.RequestPrincipal;
 import io.github.jackbaozz.pocketbase.server.internal.RuleRequestContext;
@@ -69,12 +70,14 @@ public class FileRepository extends BaseRepository {
       requireProtectedFileAccess(lookup.collection(), lookup.record(), request, principal);
     }
     Path recordDir =
-        dataDir.resolve("storage").resolve(lookup.collection().id).resolve(recordId).normalize();
+        RecordFileSafetySupport.resolveRecordDirOrNull(
+            dataDir.resolve("storage"), lookup.collection().id, recordId);
+    if (recordDir == null || !RecordFileSafetySupport.isPlainFilename(filename)) {
+      return null;
+    }
     Path file = recordDir.resolve(filename).normalize();
-    if (!file.startsWith(recordDir)
-        || Files.isSymbolicLink(dataDir.resolve("storage"))
-        || Files.isSymbolicLink(dataDir.resolve("storage").resolve(lookup.collection().id))
-        || Files.isSymbolicLink(recordDir)
+    if (file.getParent() == null
+        || !file.getParent().equals(recordDir)
         || Files.isSymbolicLink(file)) {
       return null;
     }

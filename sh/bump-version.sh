@@ -151,11 +151,16 @@ footer_matches="$(perl -0ne '
   my $matches = () = /PocketBase v[0-9]+(?:\.[0-9]+){2}(?:[.-][A-Za-z0-9._-]+)?/g;
   print $matches;
 ' ui/src/App.tsx)"
-require_at_least_one "ui/src/App.tsx" "footer version" "$footer_matches"
-NEW_VERSION="$NEW_VERSION" perl -0pi -e '
-  s{PocketBase v[0-9]+(?:\.[0-9]+){2}(?:[.-][A-Za-z0-9._-]+)?}{"PocketBase v" . $ENV{NEW_VERSION}}ge;
-' ui/src/App.tsx
-echo "  ✓  ui/src/App.tsx — $footer_matches footer version occurrence(s)"
+if [ "$footer_matches" -gt 0 ]; then
+  NEW_VERSION="$NEW_VERSION" perl -0pi -e '
+    s{PocketBase v[0-9]+(?:\.[0-9]+){2}(?:[.-][A-Za-z0-9._-]+)?}{"PocketBase v" . $ENV{NEW_VERSION}}ge;
+  ' ui/src/App.tsx
+  echo "  ✓  ui/src/App.tsx — $footer_matches footer version occurrence(s)"
+elif grep -Fq 'PocketBase v{version}' ui/src/App.tsx; then
+  echo "  ✓  ui/src/App.tsx — dynamic footer version from package.json"
+else
+  fail "ui/src/App.tsx: expected at least one footer version match or dynamic 'PocketBase v{version}'"
+fi
 
 # 4. Java SDK User-Agent.
 user_agent_matches="$(perl -0ne '

@@ -127,7 +127,8 @@ public final class AuthCollectionConfigMerge {
    * Merges an OAuth2 collection patch while treating each submitted provider as a partial update
    * keyed by its name.
    *
-   * <p>The dashboard deliberately omits provider secrets (and can omit other unchanged fields)
+   * <p>
+   * The dashboard deliberately omits provider secrets (and can omit other unchanged fields)
    * when a collection is edited. Replacing the providers array wholesale would therefore discard
    * the retained configuration of a provider that is still present in the request.
    */

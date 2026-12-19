@@ -31,8 +31,7 @@ public class PocketBaseServerProcessTest {
         "-cp",
         getClasspath(),
         "io.github.jackbaozz.pocketbase.server.PocketBaseServer",
-        "--unrecognized-flag-xyz"
-    );
+        "--unrecognized-flag-xyz");
     Process process = pb.start();
     boolean finished = process.waitFor(10, TimeUnit.SECONDS);
     assertTrue(finished, "Process should terminate quickly on invalid argument");
@@ -46,8 +45,7 @@ public class PocketBaseServerProcessTest {
         "-cp",
         getClasspath(),
         "io.github.jackbaozz.pocketbase.server.PocketBaseServer",
-        "--help"
-    );
+        "--help");
     Process process = pb.start();
     StringBuilder stdout = new StringBuilder();
     try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
@@ -71,8 +69,7 @@ public class PocketBaseServerProcessTest {
         getClasspath(),
         "io.github.jackbaozz.pocketbase.server.PocketBaseServer",
         "--dir=" + dbDir,
-        "--port=0"
-    );
+        "--port=0");
     Process process = pb.start();
 
     // Wait until server prints listening
