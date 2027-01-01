@@ -82,6 +82,34 @@ class OAuth2SupportTest {
   }
 
   @Test
+  void displayNameUsernameRespectsValidatorsAndUniqueFallback() {
+    assertEquals("zdravei-svqt", Inflector.slugify("Здравей, свят!", "-"));
+    assertEquals("achilleas.aikaterini", Inflector.slugify("Αχιλλέας Αικατερίνη", "."));
+    assertEquals("hola-como-estas", Inflector.slugify("Hola, ¿cómo estás?", "-"));
+    assertEquals("", Inflector.slugify("!@#中文", "_"));
+    CollectionSchema collection = new CollectionSchema();
+    FieldSchema login = new FieldSchema("login", "username", "text", true, true, false);
+    login.autogeneratePattern = "user[0-9]{6}";
+    collection.fields = List.of(login);
+    collection.oauth2.mappedFields.username = login.name;
+    OAuth2Support.OAuth2User user =
+        new OAuth2Support.OAuth2User("id", "", "Jöhn Dœ", "", "", Map.of());
+    ObjectNode payload = mapper.createObjectNode();
+    OAuth2FieldMappingSupport.apply(collection, payload, user, (field, value) -> true);
+    assertEquals("joehndoe", payload.path("username").asText());
+    payload.removeAll();
+    OAuth2FieldMappingSupport.apply(collection, payload, user, (field, value) -> !value.equals("joehndoe"));
+    assertTrue(payload.path("username").asText().matches("user[0-9]{6}"));
+    login.pattern = "^user[0-9]{6}$";
+    payload.removeAll();
+    OAuth2FieldMappingSupport.apply(collection, payload, user, (field, value) -> true);
+    assertTrue(payload.path("username").asText().matches("user[0-9]{6}"));
+    payload.put("username", "manual");
+    OAuth2FieldMappingSupport.apply(collection, payload, user, (field, value) -> true);
+    assertEquals("manual", payload.path("username").asText());
+  }
+
+  @Test
   void mappedFieldsRespectCreateDataAndMissingMappingsAreCleared() {
     CollectionSchema collection = new CollectionSchema();
     collection.type = "auth";

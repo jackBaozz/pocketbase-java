@@ -92,6 +92,19 @@ public final class RecordProcessor {
     return selectFields(out, safeQuery.get("fields"));
   }
 
+  /** Only decorate the update snapshot, never the stored record. */
+  public static Map<String, Object> updateSnapshot(
+      CollectionSchema collection, Object originalKey, Map<String, Object> record) {
+    if (record == null || !"auth".equals(collection.type)
+        || !(originalKey instanceof String key) || key.isEmpty()
+        || Objects.equals(key, record.get("tokenKey"))) {
+      return record;
+    }
+    Map<String, Object> snapshot = new LinkedHashMap<>(record);
+    snapshot.put("tokenKeyChanged", true);
+    return snapshot;
+  }
+
   public static Map<String, Object> publicRecord(
       CollectionSchema collection, Map<String, Object> record, boolean includeHidden) {
     Map<String, Object> out = new LinkedHashMap<>();
@@ -100,6 +113,9 @@ public final class RecordProcessor {
     out.put("collectionName", collection.name);
     out.put("created", record.get("created"));
     out.put("updated", record.get("updated"));
+    if ("auth".equals(collection.type) && Boolean.TRUE.equals(record.get("tokenKeyChanged"))) {
+      out.put("tokenKeyChanged", true);
+    }
     for (FieldSchema field : collection.fields) {
       if ("password".equalsIgnoreCase(field.type))
         continue;

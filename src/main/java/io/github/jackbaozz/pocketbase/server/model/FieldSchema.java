@@ -1,6 +1,7 @@
 package io.github.jackbaozz.pocketbase.server.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.LinkedHashMap;
@@ -21,6 +22,14 @@ public class FieldSchema {
   public String collectionId;
   public List<String> collectionIds;
   public boolean cascadeDelete;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public JsonNode min;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public JsonNode max;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public String pattern;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public String autogeneratePattern;
   public Integer minSelect;
   public Integer maxSelect;
   public Integer maxFiles;

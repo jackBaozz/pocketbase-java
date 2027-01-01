@@ -359,7 +359,8 @@ public class AuthRepository extends BaseRepository {
               colSchema,
               payload,
               oauthUser,
-              (field, value) -> recordRepository.getRawRecordByField(colSchema, field, value) == null);
+              (field, value) -> OAuth2FieldMappingSupport.usernameAvailable(colSchema, field,
+                  () -> recordRepository.getRawRecordByField(colSchema, field, value) == null));
       Map<String, Object> created =
           recordRepository.createRecord(
               colSchema.name,
@@ -835,8 +836,10 @@ public class AuthRepository extends BaseRepository {
             "password", PasswordHasher.hash(IdGenerator.prefixed("otp_") + IdGenerator.id()));
         updates.put("tokenKey", IdGenerator.secret());
       }
+      Object originalKey = record.get("tokenKey");
       recordRepository.updateFields(colSchema.name, recordId, updates);
       record.putAll(updates);
+      record = RecordProcessor.updateSnapshot(colSchema, originalKey, record);
     }
 
     return handleAuthWithMfa(

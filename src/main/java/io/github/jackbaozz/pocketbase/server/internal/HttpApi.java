@@ -778,7 +778,8 @@ public final class HttpApi implements HttpHandler {
       throws IOException {
     RequestPrincipal principal = principal(exchange).orElse(null);
     RealtimeSubscriptionInput input = readRealtimeSubscriptionInput(exchange, query);
-    realtimeHub.subscribe(input.clientId(), input.subscriptions(), input.options(), principal);
+    realtimeHub.subscribe(input.clientId(), input.subscriptions(), input.options(), principal,
+        exchange.getRequestHeaders().getFirst("Sec-Fetch-Site"));
     return NoContent.INSTANCE;
   }
 

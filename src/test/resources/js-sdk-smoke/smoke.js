@@ -41,7 +41,7 @@ async function verifyCrossIpOAuth2(admin, baseUrl) {
         await admin.settings.update({ trustedProxy: { headers: ['X-SDK-Callback-IP'] } });
         await admin.collections.update('smoke_auth_collection', {
             createRule: "@request.context = 'oauth2'",
-            oauth2: { enabled: true, providers: [{
+            oauth2: { enabled: true, mappedFields: { username: 'loginName' }, providers: [{
                 name: 'oidc', clientId: 'sdk-smoke-client', clientSecret: 'sdk-smoke-fixture',
                 authURL: `${providerUrl}/authorize`, tokenURL: `${providerUrl}/token`,
                 userInfoURL: `${providerUrl}/userinfo`, scopes: ['openid', 'email', 'profile'], pkce: true
@@ -79,6 +79,9 @@ async function verifyCrossIpOAuth2(admin, baseUrl) {
         const [result] = await Promise.race([Promise.all([auth, popup]), timeout]);
         if (!client.authStore.isValid || result.record.email !== 'cross-ip@example.com') {
             throw new Error('Official SDK did not complete the OAuth2 code exchange');
+        }
+        if (result.record.loginName !== 'crossip') {
+            throw new Error('Expected OAuth2 username derived from the display name');
         }
         console.log('Official SDK cross-IP OAuth2 confirmation verified!');
     } finally {
@@ -178,8 +181,9 @@ async function run() {
             await pb.collections.create({
                 name: "smoke_auth_collection",
                 type: "auth",
-                schema: [
-                    { name: "name", type: "text" }
+                fields: [
+                    { name: "name", type: "text" },
+                    { name: "loginName", type: "text" }
                 ],
                 oauth2: {
                     enabled: true,
@@ -341,6 +345,13 @@ async function run() {
             await pb.collection('smoke_test_collection').delete(item.id);
         }
 
+        const nextPassword = 'Test-' + Date.now();
+        const updated = await pb.collection('_superusers').update(pb.authStore.record.id, {
+            password: nextPassword, passwordConfirm: nextPassword
+        });
+        if (!updated.tokenKeyChanged || pb.authStore.isValid || pb.authStore.token) {
+            throw new Error("SDK did not clear the invalidated auth token after password change");
+        }
         console.log("✅ JS SDK Smoke Test Passed!");
         process.exit(0);
 

@@ -2181,7 +2181,8 @@ class LocalPocketBaseServerTest {
                 List.of(
                     Map.of("id", "oldpassword", "name", "oldPassword", "type", "text"),
                     Map.of(
-                        "id", "passwordconfirm", "name", "passwordConfirm", "type", "text"))));
+                        "id", "passwordconfirm", "name", "passwordConfirm", "type", "text"),
+                    Map.of("id", "changed", "name", "tokenKeyChanged", "type", "bool"))));
     assertEquals(400, reservedAuthFields.statusCode());
     JsonNode authFieldErrors = mapper.readTree(reservedAuthFields.body()).get("data").get("fields");
     assertEquals(
@@ -2190,6 +2191,9 @@ class LocalPocketBaseServerTest {
     assertEquals(
         "validation_reserved_field_name",
         authFieldErrors.get("7").get("name").get("code").asText());
+    assertEquals(
+        "validation_reserved_field_name",
+        authFieldErrors.get("8").get("name").get("code").asText());
 
     request("POST", "/api/collections", token, Map.of("name", "model_names_target"));
     HttpResponse<String> aggregateUpdate =
@@ -2282,6 +2286,7 @@ class LocalPocketBaseServerTest {
     assertFalse(second.get("emailVisibility").asBoolean());
     assertFalse(second.has("password"));
     assertFalse(second.has("tokenKey"));
+    assertFalse(second.has("tokenKeyChanged"));
 
     JsonNode page = request("GET", "/api/collections/_superusers/records", rootToken, null);
     assertEquals(30, page.get("perPage").asInt());
@@ -2310,6 +2315,10 @@ class LocalPocketBaseServerTest {
             Map.of("email", "renamed-root@example.com", "verified", false));
     assertEquals("renamed-root@example.com", renamed.get("email").asText());
     assertTrue(renamed.get("verified").asBoolean());
+    assertTrue(renamed.path("tokenKeyChanged").asBoolean());
+    assertFalse(renamed.has("tokenKey"));
+    assertFalse(request("GET", "/api/collections/_superusers/records/" + secondId, rootToken, null)
+        .has("tokenKeyChanged"));
     assertEquals(
         401,
         rawRequest("POST", "/api/collections/_superusers/auth-refresh", secondToken, null)
@@ -8658,6 +8667,57 @@ class LocalPocketBaseServerTest {
           assertOAuth2Page(result, 200, "Authentication completed");
           assertEquals(code, event.path("code").asText());
           assertFalse(event.has("error"));
+        }
+      }
+    }
+  }
+
+  @Test
+  void authTokenChangeIsTransientInResponsesAndRealtime() throws Exception {
+    start();
+    bootstrapSuperuser();
+    String token = loginToken();
+    request("POST", "/api/collections", token, Map.of("name", "members44", "type", "auth"));
+    String path = "/api/collections/members44/records";
+    JsonNode created = request("POST", path, token, Map.of("email", "member44@example.com",
+        "password", "Initial_123", "passwordConfirm", "Initial_123"));
+    assertFalse(created.has("tokenKeyChanged"));
+    String id = created.path("id").asText();
+    String topic = "members44/" + id;
+    try (SseReader events = oauth2Events("192.0.2.11")) {
+      String client = mapper.readTree(events.next("PB_CONNECT").data()).path("clientId").asText();
+      request("POST", "/api/realtime", token, Map.of("clientId", client, "subscriptions", List.of(topic)));
+      JsonNode changed = request("PATCH", path + "/" + id + "?fields=tokenKeyChanged", token,
+          Map.of("password", "Changed_123", "passwordConfirm", "Changed_123"));
+      assertTrue(changed.path("tokenKeyChanged").asBoolean());
+      assertEquals(1, changed.size());
+      JsonNode event = mapper.readTree(events.next(topic).data()).path("record");
+      assertTrue(event.path("tokenKeyChanged").asBoolean());
+      assertFalse(event.has("tokenKey"));
+      assertFalse(request("PATCH", path + "/" + id, token, Map.of("verified", true)).has("tokenKeyChanged"));
+      assertFalse(mapper.readTree(events.next(topic).data()).path("record").has("tokenKeyChanged"));
+      assertFalse(request("GET", path + "/" + id, token, null).has("tokenKeyChanged"));
+    }
+  }
+
+  @Test
+  void oauth2SubscriptionChecksFetchSiteEvenAtSameIp() throws Exception {
+    start();
+    try (SseReader events = oauth2Events("192.0.2.10")) {
+      String id = mapper.readTree(events.next("PB_CONNECT").data()).path("clientId").asText();
+      Map<String, Object> data = Map.of("clientId", id, "subscriptions", List.of("@oauth2"));
+      String path = "/api/oauth2-redirect?state=" + id + "&code=private-code";
+      for (String site : List.of("cross-site", "none", "same-site", "same-origin")) {
+        assertEquals(204, rawRequest("POST", "/api/realtime", null, data,
+            Map.of("Sec-Fetch-Site", site)).statusCode());
+        HttpResponse<String> response = rawRequest("GET", path, null, null);
+        if (site.startsWith("same-")) {
+          assertOAuth2Page(response, 200, "Authentication completed");
+          assertEquals("private-code", mapper.readTree(events.next("@oauth2").data()).path("code").asText());
+        } else {
+          assertOAuth2Page(response, 200, "Confirm authentication");
+          assertTrue(response.body().contains("The host that initiated"));
+          assertFalse(response.body().contains("private-code"));
         }
       }
     }

@@ -137,7 +137,7 @@ button.subtle,
   min-height: var(--btnHeight);
   padding: 5px 20px;
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.2;
   text-decoration: none;
   transition:
     background 150ms,

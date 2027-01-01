@@ -2306,6 +2306,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     FileChanges fileChanges =
         prepareFileChanges(collection, patch, writableFiles, writableBody, existing);
     patch.putAll(fileChanges.values());
+    Object originalKey = existing.get("tokenKey");
     existing.putAll(patch);
     if (passwordChanged || emailChanged) {
       clearAuthSecurityState(collection.id, id);
@@ -2313,9 +2314,10 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     existing.put("updated", now());
     writeFileChanges(collection, existing, fileChanges, false);
     saveRecords(collection);
-    publishRealtime(collection, "update", existing);
+    Map<String, Object> updated = RecordProcessor.updateSnapshot(collection, originalKey, existing);
+    publishRealtime(collection, "update", updated);
     return RecordProcessor.process(
-        this, collection, existing, isSuperuser(principal), request, principal);
+        this, collection, updated, isSuperuser(principal), request, principal);
   }
 
   public synchronized void deleteRecord(
@@ -2847,21 +2849,8 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
   }
 
   private boolean oauthUsernameAvailable(CollectionSchema collection, String field, String value) {
-    FieldSchema schema =
-        collection.fields.stream()
-            .filter(candidate -> candidate != null && field.equals(candidate.name))
-            .findFirst()
-            .orElse(null);
-    boolean unique =
-        schema != null
-            && (schema.unique
-                || collection.indexes.stream()
-                    .anyMatch(index -> CollectionIndexSupport.isSingleColumnUnique(index, field)));
-    if (!unique) {
-      return true;
-    }
-    return records(collection).stream()
-        .noneMatch(record -> Objects.equals(record.get(field), value));
+    return OAuth2FieldMappingSupport.usernameAvailable(collection, field,
+        () -> records(collection).stream().noneMatch(record -> Objects.equals(record.get(field), value)));
   }
 
   public synchronized Map<String, Object> requestOtp(String collectionName, JsonNode body) {
@@ -2960,6 +2949,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     if (!truthyObject(record.get("verified"))
         && !sentTo.isBlank()
         && sentTo.equalsIgnoreCase(String.valueOf(record.getOrDefault("email", "")))) {
+      Object originalKey = record.get("tokenKey");
       record.put("verified", true);
       if (!collection.mfa.enabled) {
         record.put(
@@ -2970,6 +2960,10 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       }
       touch(record);
       saveRecords(collection);
+      if (!collection.mfa.enabled) {
+        record = RecordProcessor.updateSnapshot(collection, originalKey, record);
+        publishRealtime(collection, "update", record);
+      }
     }
 
     String mfaId = bodyOrQueryText(body, query, "mfaId", null);
@@ -3015,10 +3009,13 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     String passwordField = passwordField(action.collection());
     action.record().put(passwordField, PasswordHasher.hash(password));
     action.record().put("verified", true);
+    Object originalKey = action.record().get("tokenKey");
     rotateAuthTokenKey(action.record());
     clearAuthSecurityState(action.collection().id, String.valueOf(action.record().get("id")));
     touch(action.record());
     saveRecords(action.collection());
+    publishRealtime(action.collection(), "update",
+        RecordProcessor.updateSnapshot(action.collection(), originalKey, action.record()));
   }
 
   public synchronized void requestVerification(String collectionName, JsonNode body) {
@@ -3078,9 +3075,12 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     ensureEmailAvailable(action.collection(), newEmail, String.valueOf(action.record().get("id")));
     action.record().put("email", newEmail);
     action.record().put("verified", true);
+    Object originalKey = action.record().get("tokenKey");
     rotateAuthTokenKey(action.record());
     touch(action.record());
     saveRecords(action.collection());
+    publishRealtime(action.collection(), "update",
+        RecordProcessor.updateSnapshot(action.collection(), originalKey, action.record()));
   }
 
   public synchronized Map<String, Object> impersonate(
@@ -6148,6 +6148,7 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
     Map<String, Object> record = findRecordOrNull(collection, recordId);
     if (record == null)
       return;
+    Object originalKey = record.get("tokenKey");
     boolean securityChanged =
         "auth".equals(collection.type)
             && (fields.containsKey(passwordField(collection))
@@ -6162,6 +6163,9 @@ public final class JsonFileStore implements StorageEngine, RecordProcessor.Store
       clearAuthSecurityState(collection.id, recordId);
     }
     saveRecords(collection);
+    if (securityChanged && fields.containsKey("tokenKey")) {
+      publishRealtime(collection, "update", RecordProcessor.updateSnapshot(collection, originalKey, record));
+    }
   }
 
   @Override

@@ -712,7 +712,7 @@ const CAPTCHA_AFTER_FAILURES = 3;
 /** Match server AuthFailedAttemptTracker.MAX_FAILED_ATTEMPTS / LOCK_DURATION. */
 const MAX_AUTH_FAILURES = 10;
 const AUTH_LOCK_DURATION_MS = 10 * 60 * 1000;
-const SEARCH_HISTORY_LIMIT = 15;
+const SEARCH_HISTORY_LIMIT = 30;
 // Keep bulk deletion bounded even when selection spans many loaded pages. This
 // matches PocketBase's batch-oriented UX without flooding a Java server with an
 // unbounded Promise.all request fan-out.

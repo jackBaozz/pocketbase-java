@@ -566,9 +566,9 @@ public class RecordRepository extends BaseRepository {
     } else {
       writeUpdate.run();
     }
-    publishRealtime(colSchema, "update", getRawRecord(colSchema, id));
-
-    Map<String, Object> updated = getRawRecord(colSchema, id);
+    Map<String, Object> updated =
+        RecordProcessor.updateSnapshot(colSchema, existing.get("tokenKey"), getRawRecord(colSchema, id));
+    publishRealtime(colSchema, "update", updated);
     return RecordProcessor.process(
         storeContext,
         colSchema,
@@ -680,6 +680,8 @@ public class RecordRepository extends BaseRepository {
    */
   public void updateFields(String collection, String recordId, Map<String, Object> fields) {
     CollectionSchema colSchema = collectionRepository.getCollectionSchema(collection);
+    Map<String, Object> before = "auth".equals(colSchema.type) && fields.containsKey("tokenKey")
+        ? getRawRecord(colSchema, recordId) : null;
     try {
       Map<Field<Object>, Object> updates = new LinkedHashMap<>();
       for (Map.Entry<String, Object> entry : fields.entrySet()) {
@@ -694,6 +696,10 @@ public class RecordRepository extends BaseRepository {
       if ("auth".equals(colSchema.type)
           && (fields.containsKey("password") || fields.containsKey("tokenKey"))) {
         deleteAuthSecurityState(colSchema.id, recordId);
+      }
+      if (before != null && !Objects.equals(before.get("tokenKey"), fields.get("tokenKey"))) {
+        publishRealtime(colSchema, "update", RecordProcessor.updateSnapshot(
+            colSchema, before.get("tokenKey"), getRawRecord(colSchema, recordId)));
       }
     } catch (DataAccessException e) {
       SecuritySupport.logInternalFailure("update record fields", e);

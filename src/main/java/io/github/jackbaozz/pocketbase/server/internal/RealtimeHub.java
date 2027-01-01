@@ -27,6 +27,7 @@ public final class RealtimeHub {
   private static final int MAX_CLIENTS = 1000;
   private static final int MAX_CLIENTS_PER_IP = 100;
   private static final long MAX_CONNECTION_NANOS = Duration.ofMinutes(30).toNanos();
+  private static final long OAUTH2_IDLE_NANOS = Duration.ofMinutes(5).toNanos();
   private static final long OAUTH2_CONFIRM_WINDOW_NANOS = Duration.ofMinutes(3).toNanos();
   private static final int OAUTH2_CONFIRM_MAX_ATTEMPTS = 3;
   private static final int OAUTH2_MAX_PENDING = 16;
@@ -102,6 +103,11 @@ public final class RealtimeHub {
       List<String> topics,
       SubscriptionOptions options,
       RequestPrincipal principal) {
+    subscribe(clientId, topics, options, principal, null);
+  }
+
+  void subscribe(String clientId, List<String> topics, SubscriptionOptions options,
+      RequestPrincipal principal, String fetchSite) {
     Client client = clients.get(clientId);
     if (client == null) {
       throw new ApiException(404, "Missing or invalid client id.");
@@ -114,7 +120,7 @@ public final class RealtimeHub {
       }
       subscriptions.add(Subscription.parse(topic, mapper).merge(options));
     }
-    client.setSubscriptions(subscriptions, principal);
+    client.setSubscriptions(subscriptions, principal, fetchSite);
   }
 
   OAuth2Result oauth2Redirect(
@@ -354,6 +360,8 @@ public final class RealtimeHub {
     private final OutputStream output;
     private final String remoteIp;
     private final long startedAtNanos = System.nanoTime();
+    private volatile long lastActivity = startedAtNanos;
+    private boolean requireConfirmation;
     private final CountDownLatch closed = new CountDownLatch(1);
     private final AtomicBoolean closedOnce = new AtomicBoolean();
     private final Object subscriptionLock = new Object();
@@ -371,7 +379,7 @@ public final class RealtimeHub {
       return id;
     }
 
-    void setSubscriptions(Set<Subscription> subscriptions, RequestPrincipal principal) {
+    void setSubscriptions(Set<Subscription> subscriptions, RequestPrincipal principal, String fetchSite) {
       synchronized (subscriptionLock) {
         if (state.principal() != null && !samePrincipal(state.principal(), principal)) {
           throw new ApiException(
@@ -379,6 +387,8 @@ public final class RealtimeHub {
               "The current and the previous request authorization don't match.");
         }
         state = new ClientSubscriptions(Set.copyOf(subscriptions), principal);
+        requireConfirmation = fetchSite != null && !fetchSite.isEmpty()
+            && !"same-origin".equals(fetchSite) && !"same-site".equals(fetchSite);
         if (!hasOAuth2Subscription()) {
           pendingConfirmations.clear();
         }
@@ -396,7 +406,7 @@ public final class RealtimeHub {
             warning = "OAuth2 redirect did not provide a usable Apple profile name.";
           }
           // Compare against the original SSE connection, not a later subscription update.
-          if (!remoteIp.isEmpty() && !remoteIp.equals(candidateIp)) {
+          if (requireConfirmation || (!remoteIp.isEmpty() && !remoteIp.equals(candidateIp))) {
             int codeLength = callback.code().length();
             if (codeLength > OAUTH2_MAX_PENDING_CODE_CHARS) {
               return OAuth2Result.result(false, "OAuth2 redirect code is too large to await confirmation.");
@@ -500,14 +510,21 @@ public final class RealtimeHub {
           && Objects.equals(left.collectionName(), right.collectionName());
     }
 
+    private long remainingNanos() {
+      long now = System.nanoTime();
+      long remaining = MAX_CONNECTION_NANOS - (now - startedAtNanos);
+      return hasOAuth2Subscription()
+          ? Math.min(remaining, OAUTH2_IDLE_NANOS - (now - lastActivity)) : remaining;
+    }
+
     boolean awaitHeartbeat() {
       try {
-        long remaining = MAX_CONNECTION_NANOS - (System.nanoTime() - startedAtNanos);
+        long remaining = remainingNanos();
         if (remaining <= 0) {
           return false;
         }
         return !closed.await(Math.min(remaining, HEARTBEAT_INTERVAL.toNanos()), TimeUnit.NANOSECONDS)
-            && System.nanoTime() - startedAtNanos < MAX_CONNECTION_NANOS;
+            && remainingNanos() > 0;
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return false;
@@ -522,6 +539,9 @@ public final class RealtimeHub {
       output.write(
           ("data: " + mapper.writeValueAsString(data) + "\n\n").getBytes(StandardCharsets.UTF_8));
       output.flush();
+      if (!hasOAuth2Subscription()) {
+        lastActivity = System.nanoTime();
+      }
     }
 
     synchronized void comment(String message) throws IOException {

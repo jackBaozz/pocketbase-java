@@ -20,7 +20,7 @@ public final class CollectionModelValidation {
   private static final Set<String> RESERVED_FIELD_NAMES =
       Set.of("null", "true", "false", "_rowid_", "collectionId", "collectionName", "expand");
   private static final Set<String> RESERVED_AUTH_FIELD_NAMES =
-      Set.of("passwordConfirm", "oldPassword");
+      Set.of("passwordConfirm", "oldPassword", "tokenKeyChanged");
 
   private CollectionModelValidation() {
   }
